@@ -1,0 +1,27 @@
+# 本地构建、测试与调试文件
+/bin/
+/obj/
+/scratch-*/
+/.vs/
+/.vscode/
+*.user
+*.suo
+*.exe
+*.dll
+*.pdb
+*.log
+*.tmp
+*.zip
+# 桌面布局、机器配置、凭据
+*.dat
+*.bak
+*.lnk
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+/Data/
+/artifacts/
+Thumbs.db
+Desktop.ini
