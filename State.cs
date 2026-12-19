@@ -286,7 +286,89 @@ namespace Guiwei
             }
             // Old releases shared a single default across all monitor sets. Preserve it
             // in place, but only automatically apply it to the set where it was saved.
-            return lib.Common != null && Key(lib.Common) == key ? lib.Common : null;
+            if (lib.Common != null && Key(lib.Common) == key) return lib.Common;
+
+            string currentSet, currentPrimary;
+            if (!TryScreenSet(current, out currentSet, out currentPrimary)) return null;
+
+            Layout source = null;
+            string sourcePrimary = null;
+            if (lib.Profiles != null)
+            {
+                for (int i = 0; i < lib.Profiles.Count; i++)
+                {
+                    Profile p = lib.Profiles[i];
+                    if (p == null || p.Saved == null || p.Key == null) continue;
+                    string setKey, primaryId;
+                    if (!TryScreenSet(p.Saved, out setKey, out primaryId)) continue;
+                    if (setKey != currentSet || primaryId == currentPrimary) continue;
+                    if (Key(p.Saved) != p.Key) continue;
+                    if (source == null || p.Saved.Utc > source.Utc)
+                    {
+                        source = p.Saved;
+                        sourcePrimary = primaryId;
+                    }
+                }
+            }
+            if (source == null && lib.Common != null)
+            {
+                string setKey, primaryId;
+                if (TryScreenSet(lib.Common, out setKey, out primaryId) &&
+                    setKey == currentSet && primaryId != currentPrimary)
+                {
+                    source = lib.Common;
+                    sourcePrimary = primaryId;
+                }
+            }
+            if (source == null) return null;
+
+            // Swap only the two roles on a copy. Engine.Build needs the source
+            // geometry and grid to project each group onto its new display.
+            Layout adapted = Codec.Copy<Layout>(source);
+            if (adapted == null) return null;
+            for (int i = 0; i < adapted.Screens.Count; i++)
+            {
+                Display d = adapted.Screens[i];
+                if (d == null) continue;
+                if (d.Id == sourcePrimary) d.Id = currentPrimary;
+                else if (d.Id == currentPrimary) d.Id = sourcePrimary;
+            }
+            if (adapted.Icons != null)
+            {
+                for (int i = 0; i < adapted.Icons.Count; i++)
+                {
+                    IconItem icon = adapted.Icons[i];
+                    if (icon == null) continue;
+                    if (icon.Screen == sourcePrimary) icon.Screen = currentPrimary;
+                    else if (icon.Screen == currentPrimary) icon.Screen = sourcePrimary;
+                }
+            }
+            return Key(adapted) == key ? adapted : null;
+        }
+
+        private static bool TryScreenSet(Layout layout, out string setKey, out string primaryId)
+        {
+            setKey = null;
+            primaryId = null;
+            if (layout == null || layout.Screens == null || layout.Screens.Count < 2) return false;
+            List<string> ids = new List<string>();
+            for (int i = 0; i < layout.Screens.Count; i++)
+            {
+                Display d = layout.Screens[i];
+                if (d == null || string.IsNullOrEmpty(d.Id) || ids.Contains(d.Id)) return false;
+                ids.Add(d.Id);
+                if (d.Primary)
+                {
+                    if (primaryId != null) return false;
+                    primaryId = d.Id;
+                }
+            }
+            if (primaryId == null) return false;
+            ids.Sort(StringComparer.Ordinal);
+            StringBuilder sb = new StringBuilder();
+            AppendTextList(sb, ids);
+            setKey = sb.ToString();
+            return true;
         }
 
         public static void SetActive(Library lib, Layout current, Layout newStandard)

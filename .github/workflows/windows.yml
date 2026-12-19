@@ -19,7 +19,7 @@ jobs:
       - name: Verify embedded application
         shell: pwsh
         run: |
-          $setup = (Resolve-Path './Guiwei-Setup-1.10.exe').Path
+          $setup = (Resolve-Path './Guiwei-Setup-1.10.1.exe').Path
           $app = (Resolve-Path './bin/Guiwei.exe').Path
           $check = Start-Process -FilePath $setup -ArgumentList @('--verify', ('"' + $app + '"')) -WindowStyle Hidden -PassThru -Wait
           if ($check.ExitCode -ne 0) { throw "Package verification failed" }

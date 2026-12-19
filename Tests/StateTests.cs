@@ -155,8 +155,15 @@ public static class StateTests
         dual.Screens[0].Dpi=168;
         dual.Screens[0].W=1920;
         Check(State.Active(lib,dual)!=null, "same monitor set across reorder, resolution and DPI");
+        string dualKeyBefore=State.Key(dual);
+        Profile dualProfile=lib.Profiles.Find(x=>x!=null && x.Key==dualKeyBefore);
+        Layout savedDual=dualProfile.Saved;
+        string savedDualFp=State.Fingerprint(savedDual);
         dual.Screens[0].Primary=true; dual.Screens[1].Primary=false;
-        Check(State.Active(lib,dual)==null, "different primary requires its own standard");
+        Layout adapted=State.Active(lib,dual);
+        Check(adapted!=null && State.Key(adapted)==State.Key(dual), "different primary adapts to current monitors");
+        Check(!object.ReferenceEquals(adapted,savedDual) && State.Fingerprint(savedDual)==savedDualFp,
+            "different primary leaves saved standard unchanged");
         Library fallback = new Library();
         fallback.Common = common;
         fallback.Profiles.Add(new Profile { Key = keyA, Title = "空", Saved = null });

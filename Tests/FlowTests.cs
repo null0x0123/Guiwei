@@ -302,6 +302,7 @@ namespace Guiwei
                 var c=dual.Icons[i];var actual=p.Target.Icons.Find(x=>x.Id==c.Id);
                 Check(actual.Screen==c.Screen && actual.X==c.X && actual.Y==c.Y,"跨屏目标必须逐像素匹配 "+i);
             }
+            TestPrimarySwitch(dual,single,shuffled);
             int reads=0;
             string reason;
             var stable=Controller.ReadSettled(p.Target,delegate{
@@ -331,6 +332,69 @@ namespace Guiwei
             ctl.UseHistoryAsync(single).GetAwaiter().GetResult();
             CheckEqual(State.Key(dual),State.Key(State.Active(ctl.Data,dual)),"手动跨屏采用历史仅保存本组合适配结果");
             CheckEqual(Fp(single),Fp(State.Active(ctl.Data,single)),"跨屏历史不改原组合");
+        }
+
+        private static void TestPrimarySwitch(Layout dual,Layout single,Layout shuffled)
+        {
+            var lib=new Library();
+            State.SetActive(lib,dual,dual);
+            State.SetActive(lib,single,single);
+            var laptop=Codec.Copy<Layout>(shuffled);
+            var ext=laptop.Screens[0];
+            var built=laptop.Screens[1];
+            ext.Primary=false; ext.Y=-1440;
+            built.Primary=true; built.Y=0;
+            foreach(var screen in laptop.Screens) {
+                screen.StepX=115; screen.StepY=136; screen.OriginX=23; screen.OriginY=screen.Primary?2:82;
+            }
+            laptop.Screens.Reverse();
+            for(int i=0;i<laptop.Icons.Count;i++) {
+                laptop.Icons[i].X=23+115*(11+i%9);
+                laptop.Icons[i].Y=2+136*(2+i/9);
+            }
+            var ctl=new Controller(lib,Codec.Copy<Layout>(laptop));
+            var source=State.Active(lib,laptop);
+            Check(source!=null && source.Screens.Find(d=>d.Primary).Id=="built","切换主屏仍有可用标准");
+            CheckEqualInt(69,Engine.Build(source,laptop).Moves,"换主屏时不能将乱序判为一致");
+            var win=new MainWindow(ctl);
+            win.RefreshData();win.ShowPage(0);
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            CheckContains(((TextBlock)typeof(MainWindow).GetField("_subtitleText",flags).GetValue(win)).Text,"跟随新主屏","概览标注适配来源");
+            CheckContains(((TextBlock)typeof(MainWindow).GetField("_pageIndexText",flags).GetValue(win)).Text,"69 处不同","概览显示真实差异");
+            ctl.RestoreAsync().GetAwaiter().GetResult();
+            Check(ctl.Live.Icons.TrueForAll(i=>i.Screen=="built"),"图标跟随当前主屏");
+            CheckEqualInt(0,Engine.Build(State.Active(ctl.Data,ctl.Live),ctl.Live).Moves,"换主屏复原后重复执行无变化");
+            CheckEqualInt(2,ctl.Data.Profiles.Count,"适配不添加或覆盖存档");
+            CheckEqual(Fp(dual),Fp(State.Active(lib,dual)),"原主屏标准未变");
+            CheckEqual(Fp(single),Fp(State.Active(lib,single)),"单屏标准未变");
+            var restored=ctl.Live;
+            ctl.Live=Codec.Copy<Layout>(dual);
+            ExpectThrows<InvalidOperationException>(delegate{ctl.UndoAsync().GetAwaiter().GetResult();},"主屏变化不能错误撤销");
+            ctl.Live=restored;
+            ctl.UndoAsync().GetAwaiter().GetResult();
+            CheckEqual(Fp(laptop),Fp(ctl.Live),"在正确主屏可撤销");
+            ctl.SaveCurrent();
+            CheckEqual(Fp(laptop),Fp(State.Active(ctl.Data,laptop)),"新主屏单独保存后优先精确匹配");
+            CheckEqual(Fp(dual),Fp(State.Active(ctl.Data,dual)),"切回原主屏仍优先匹配原标准");
+
+            var three=Codec.Copy<Layout>(dual);
+            three.Screens.Add(new Display {Id="third",X=2560,W=1280,H=720,Dpi=96});
+            three.Icons[1].Screen="built";three.Icons[2].Screen="third";
+            var other=Codec.Copy<Layout>(three);
+            other.Screens[0].Primary=false; other.Screens[1].Primary=true;
+            var legacy=new Library { Common=three };
+            var mapped=State.Active(legacy,other);
+            Check(mapped.Icons[0].Screen=="built" && mapped.Icons[1].Screen=="ext" && mapped.Icons[2].Screen=="third",
+                "三屏只交换新旧主屏，旧版布局也适用");
+            var recent=Codec.Copy<Layout>(three);
+            recent.Utc=200;recent.Screens[0].Primary=false;recent.Screens[2].Primary=true;
+            three.Utc=100;
+            State.SetActive(legacy,recent,recent);State.SetActive(legacy,three,three);
+            Check(State.Active(legacy,other).Utc==200,"没有精确匹配时选最近保存的同组布局");
+            other.Screens[2].Id="different";
+            Check(State.Active(legacy,other)==null,"更换物理屏幕不得误用相似组合");
+            other.Screens[2].Id="built";
+            Check(State.Active(legacy,other)==null,"屏幕标识重复不得自动适配");
         }
 
         private static void TestRestoreAndUndo()

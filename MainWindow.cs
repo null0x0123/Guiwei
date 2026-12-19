@@ -2001,11 +2001,12 @@ namespace Guiwei
             Profile cur = FindProfile(data, key);
             Layout active = live != null ? SafeActive(data, live) : null;
 
+            bool followsPrimary = active != null && active != data.Common && (cur == null || cur.Saved != active);
             UpdateSidebar();
             if (_icons!=null && IsVisible) _icons.Request(live);
-            BuildOverview(data, live, key, cur, active);
+            BuildOverview(data, live, key, cur, active, followsPrimary);
             BuildHistory(data);
-            BuildMonitors(data, live, key, cur, active);
+            BuildMonitors(data, live, key, cur, active, followsPrimary);
             if (!_settingsDirty) ApplySettingsToUi();
 
             if (_contentScroll != null)
@@ -2069,7 +2070,7 @@ namespace Guiwei
             }
         }
 
-        private void BuildOverview(Library data, Layout live, string key, Profile cur, Layout active)
+        private void BuildOverview(Library data, Layout live, string key, Profile cur, Layout active, bool followsPrimary)
         {
             _ovPanel.Children.Clear();
 
@@ -2092,7 +2093,7 @@ namespace Guiwei
                 plan.Moves == 0 ? "布局一致" : plan.Moves + " 处不同";
             if (_page==0) {
             _titleText.Text = "桌面概览";
-            _subtitleText.Text = (active==null ? "当前组合" : cur!=null ? "专属布局" : "旧版布局") + "    /    " +
+            _subtitleText.Text = (active==null ? "当前组合" : followsPrimary ? "跟随新主屏" : cur!=null ? "专属布局" : "旧版布局") + "    /    " +
                 (active==null?"该组合尚未保存":"上次保存于 " + FormatTime(active.Utc)) +
                 (_ctl.Demo?"    ·    演示数据":"");
             _pageIndexText.Visibility=Visibility.Visible;
@@ -2450,7 +2451,7 @@ namespace Guiwei
 
         // Monitors page
 
-        private void BuildMonitors(Library data, Layout live, string key, Profile cur, Layout active)
+        private void BuildMonitors(Library data, Layout live, string key, Profile cur, Layout active, bool followsPrimary)
         {
             _moPanel.Children.Clear();
             List<Display> screens = (live != null && live.Screens != null) ? live.Screens : new List<Display>();
@@ -2476,7 +2477,7 @@ namespace Guiwei
             }
             else if (active != null)
             {
-                badgeText = "通用生效";
+                badgeText = followsPrimary ? "跟随新主屏" : "通用生效";
                 badgeKind = BadgeKind.Neutral;
             }
             else
@@ -2529,6 +2530,7 @@ namespace Guiwei
             string scopeLine;
             if (!hasScreens) scopeLine = "当前暂无显示器信息";
             else if (cur != null) scopeLine = "当前生效为专属布局「" + ProfileTitle(cur) + "」";
+            else if (followsPrimary) scopeLine = "主屏已切换，复原时会把原主屏的排列适配到当前主屏。";
             else if (active != null) scopeLine = "使用此组合在旧版中保存的布局";
             else scopeLine = "当前尚未保存正确布局";
             TextBlock sl = MakeText(scopeLine, 11.5, (cur != null || active != null) ? _c.AccentDeep : _c.TextMuted, FontWeights.SemiBold, 0);
@@ -2545,6 +2547,7 @@ namespace Guiwei
             string capText;
             if (!hasScreens) capText = "读取到显示器后，即可单独保存布局。";
             else if (cur != null) capText = "当前组合已使用专属布局「" + ProfileTitle(cur) + "」。再次保存只更新此组合。";
+            else if (followsPrimary) capText = "如需为新主屏单独保存，请先确认排列正确。原主屏的布局会保留。";
             else capText = "保存后，归位会记住当前组合。断开或重新连接显示器不会覆盖其他布局。";
             TextBlock capTb = MakeText(capText, 11, _c.TextMuted, FontWeights.Normal, 17);
             capTb.TextWrapping = TextWrapping.Wrap;
@@ -2615,7 +2618,7 @@ namespace Guiwei
             adopt.Margin = new Thickness(0, 9, 0, 0);
             adopt.HorizontalAlignment = HorizontalAlignment.Left;
             commonBody.Children.Add(adopt);
-            TextBlock tip = MakeText("只在原组合没有专属布局时自动使用。手动采用后会为当前组合保存适配结果。", 11, _c.TextMuted, FontWeights.Normal, 0);
+            TextBlock tip = MakeText("仅对同一组显示器自动匹配。手动采用后会为当前组合保存适配结果。", 11, _c.TextMuted, FontWeights.Normal, 0);
             tip.Margin = new Thickness(0, 8, 0, 0);
             tip.TextWrapping = TextWrapping.Wrap;
             commonBody.Children.Add(tip);
