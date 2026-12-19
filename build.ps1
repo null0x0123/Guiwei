@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.0
 <#
 .SYNOPSIS
-    “归位” 1.10.1 可重现构建脚本。
+    “归位” 1.11.0 可重现构建脚本。
 .DESCRIPTION
     使用 Windows 自带的 .NET Framework 4.x x64 C# 编译器（C# 5）构建主程序与安装包。
     兼容 Windows PowerShell 5.1 与 PowerShell 7+（pwsh），本文件以 UTF-8 BOM 保存。
@@ -150,10 +150,10 @@ try {
         Copy-Item -LiteralPath $mainTempPath -Destination $mainFinalPath -Force
         Write-Host ("      输出: " + $mainFinalPath)
 
-        $setupTempRelative = 'scratch-build\Guiwei-Setup-1.10.1.exe'
+        $setupTempRelative = 'scratch-build\Guiwei-Setup-1.11.exe'
         $setupTempPath = Join-Path $scriptRoot $setupTempRelative
-        $setupFinalRoot = Join-Path $scriptRoot 'Guiwei-Setup-1.10.1.exe'
-        $setupFinalBin = Join-Path $binDir 'Guiwei-Setup-1.10.1.exe'
+        $setupFinalRoot = Join-Path $scriptRoot 'Guiwei-Setup-1.11.exe'
+        $setupFinalBin = Join-Path $binDir 'Guiwei-Setup-1.11.exe'
         $setupArgs = @()
         $setupArgs += $commonArgs
         $setupArgs += ('/out:' + $setupTempRelative)
@@ -163,8 +163,8 @@ try {
         $setupArgs += $referenceArgs
         $setupArgs += $installerSources
 
-        Write-Host '[2/2] 编译安装包 Guiwei-Setup-1.10.1.exe ...'
-        Invoke-Csc '安装包 Guiwei-Setup-1.10.1.exe' $setupArgs
+        Write-Host '[2/2] 编译安装包 Guiwei-Setup-1.11.exe ...'
+        Invoke-Csc '安装包 Guiwei-Setup-1.11.exe' $setupArgs
         Copy-Item -LiteralPath $setupTempPath -Destination $setupFinalRoot -Force
         Copy-Item -LiteralPath $setupTempPath -Destination $setupFinalBin -Force
         Write-Host ("      输出: " + $setupFinalRoot)

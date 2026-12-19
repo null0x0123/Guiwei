@@ -1882,12 +1882,13 @@ namespace Guiwei
             }
         }
 
-        private static Layout SafeActive(Library data, Layout live)
+        private static Layout SafeActive(Library data, Layout live, out LayoutMatch match)
         {
+            match = LayoutMatch.None;
             if (data == null || live == null) return null;
             try
             {
-                return State.Active(data, live);
+                return State.Resolve(data, live, out match);
             }
             catch
             {
@@ -1999,9 +2000,10 @@ namespace Guiwei
             Layout live = _ctl != null ? _ctl.Live : null;
             string key = live != null ? SafeKey(live) : "";
             Profile cur = FindProfile(data, key);
-            Layout active = live != null ? SafeActive(data, live) : null;
-
-            bool followsPrimary = active != null && active != data.Common && (cur == null || cur.Saved != active);
+            LayoutMatch match;
+            Layout active = SafeActive(data, live, out match);
+            bool followsPrimary = match == LayoutMatch.PrimarySwitch;
+            if (match != LayoutMatch.Dedicated) cur = null;
             UpdateSidebar();
             if (_icons!=null && IsVisible) _icons.Request(live);
             BuildOverview(data, live, key, cur, active, followsPrimary);
@@ -2048,7 +2050,7 @@ namespace Guiwei
             {
                 "图标乱了，双击桌面上的「归位」即可恢复。想保留手动调整，请先打开设置保存。",
                 "手动与自动保存合计保留最近 10 条。复原历史时会同步更新当前标准。",
-                "单屏和多屏分别保存，切换显示器后自动匹配对应的布局。",
+                "优先使用专属布局，其余屏幕根据通用布局自动适配。",
                 "后台只记录历史，只有你主动操作时才会移动图标。"
             };
             if (_titleText != null) _titleText.Text = titles[_page];
@@ -2093,7 +2095,7 @@ namespace Guiwei
                 plan.Moves == 0 ? "布局一致" : plan.Moves + " 处不同";
             if (_page==0) {
             _titleText.Text = "桌面概览";
-            _subtitleText.Text = (active==null ? "当前组合" : followsPrimary ? "跟随新主屏" : cur!=null ? "专属布局" : "旧版布局") + "    /    " +
+            _subtitleText.Text = (active==null ? "当前组合" : followsPrimary ? "跟随新主屏" : cur!=null ? "专属布局" : "通用布局") + "    /    " +
                 (active==null?"该组合尚未保存":"上次保存于 " + FormatTime(active.Utc)) +
                 (_ctl.Demo?"    ·    演示数据":"");
             _pageIndexText.Visibility=Visibility.Visible;
@@ -2251,12 +2253,10 @@ namespace Guiwei
                 undo.ToolTip="撤销备份属于另一组显示器，切回原组合后可用。";
                 ToolTipService.SetShowOnDisabled(undo,true);
             }
-            var save=MakeButton("保存布局",ButtonKind.Secondary,false,OnSaveCurrentClick);
-            save.IsEnabled=live!=null;
-            save.ToolTip="仅保存此显示器组合并记入历史，其他组合不变";
+            var save=BuildSaveControl(cur!=null || followsPrimary, live!=null, false);
             var restore=MakeButton("立即复原",ButtonKind.Primary,false,OnRestoreClick);
             restore.IsEnabled=active!=null && live!=null && planOk;
-            foreach(Button action in new[]{test,undo,save,restore})
+            foreach(FrameworkElement action in new FrameworkElement[]{test,undo,save,restore})
             {
                 action.Margin=new Thickness(9,0,0,6);
                 if(action!=save||active!=null) wp.Children.Add(action);
@@ -2269,7 +2269,7 @@ namespace Guiwei
             motion.VerticalAlignment=VerticalAlignment.Center;
             motion.Margin=new Thickness(0,0,0,6);
             foot.Children.Add(motion);
-            foot.SizeChanged+=delegate {motion.Visibility=foot.ActualWidth<658 ? Visibility.Collapsed : Visibility.Visible;};
+            foot.SizeChanged+=delegate {motion.Visibility=foot.ActualWidth<724 ? Visibility.Collapsed : Visibility.Visible;};
             _ovPanel.Children.Add(foot);
         }
 
@@ -2356,15 +2356,15 @@ namespace Guiwei
             StackPanel txt = new StackPanel();
             txt.Margin = new Thickness(12, 0, 14, 0);
             txt.VerticalAlignment = VerticalAlignment.Center;
-            txt.Children.Add(MakeText("为当前屏幕组合保存布局", 13.5, _c.AccentDeep, FontWeights.Bold, 0));
-            TextBlock desc = MakeText("摆好图标后保存，或从历史记录选用已有布局。", 11.5, _c.TextSecondary, FontWeights.Normal, 18);
+            txt.Children.Add(MakeText("先保存一份通用布局", 13.5, _c.AccentDeep, FontWeights.Bold, 0));
+            TextBlock desc = MakeText("换屏后自动适配。也可以点箭头，仅保存当前组合。", 11.5, _c.TextSecondary, FontWeights.Normal, 18);
             desc.TextWrapping = TextWrapping.Wrap;
             desc.Margin = new Thickness(0, 4, 0, 0);
             txt.Children.Add(desc);
             Grid.SetColumn(txt, 1);
             g.Children.Add(txt);
 
-            Button save = MakeButton("保存当前为正确布局", ButtonKind.Primary, false, OnSaveCurrentClick);
+            var save = BuildSaveControl(false, canSave, true);
             save.VerticalAlignment = VerticalAlignment.Center;
             save.IsEnabled = canSave;
             Grid.SetColumn(save, 2);
@@ -2531,14 +2531,14 @@ namespace Guiwei
             if (!hasScreens) scopeLine = "当前暂无显示器信息";
             else if (cur != null) scopeLine = "当前生效为专属布局「" + ProfileTitle(cur) + "」";
             else if (followsPrimary) scopeLine = "主屏已切换，复原时会把原主屏的排列适配到当前主屏。";
-            else if (active != null) scopeLine = "使用此组合在旧版中保存的布局";
+            else if (active != null) scopeLine = "使用通用布局，复原时按当前屏幕和图标间距自动适配。";
             else scopeLine = "当前尚未保存正确布局";
             TextBlock sl = MakeText(scopeLine, 11.5, (cur != null || active != null) ? _c.AccentDeep : _c.TextMuted, FontWeights.SemiBold, 0);
             sl.Margin = new Thickness(0, hasScreens ? 10 : 8, 0, 0);
             sl.TextWrapping = TextWrapping.Wrap;
             info.Children.Add(sl);
 
-            Button saveDed = MakeButton(cur == null ? "保存此组合布局" : "更新此组合布局", ButtonKind.Primary, false, OnSaveCurrentClick);
+            Button saveDed = MakeButton(cur == null ? "保存此组合布局" : "更新此组合布局", ButtonKind.Primary, false, OnSaveProfileClick);
             saveDed.HorizontalAlignment = HorizontalAlignment.Left;
             saveDed.Margin = new Thickness(0, 12, 0, 0);
             saveDed.IsEnabled = hasScreens;
@@ -2548,7 +2548,7 @@ namespace Guiwei
             if (!hasScreens) capText = "读取到显示器后，即可单独保存布局。";
             else if (cur != null) capText = "当前组合已使用专属布局「" + ProfileTitle(cur) + "」。再次保存只更新此组合。";
             else if (followsPrimary) capText = "如需为新主屏单独保存，请先确认排列正确。原主屏的布局会保留。";
-            else capText = "保存后，归位会记住当前组合。断开或重新连接显示器不会覆盖其他布局。";
+            else capText = "单独保存后，此组合优先使用专属布局。其他组合不受影响。";
             TextBlock capTb = MakeText(capText, 11, _c.TextMuted, FontWeights.Normal, 17);
             capTb.TextWrapping = TextWrapping.Wrap;
             capTb.Margin = new Thickness(0, 8, 0, 0);
@@ -2573,7 +2573,7 @@ namespace Guiwei
 
             if (profiles.Count == 0)
             {
-                pbody.Children.Add(BuildEmptyState("M2.8,4.5 H14.2 V12.6 H2.8 Z M8.5,12.6 V16.2 M5.3,16.2 H11.7 M16.2,8.2 H21.2 V15.4 H16.2 Z M18.7,15.4 V18.6 M17,18.6 H20.4", "还没有专属布局", "在「桌面」页保存一次，归位就能为这组显示器单独记住布局。"));
+                pbody.Children.Add(BuildEmptyState("M2.8,4.5 H14.2 V12.6 H2.8 Z M8.5,12.6 V16.2 M5.3,16.2 H11.7 M16.2,8.2 H21.2 V15.4 H16.2 Z M18.7,15.4 V18.6 M17,18.6 H20.4", "还没有专属布局", "需要不同排列时，请点击「保存此组合布局」。"));
             }
             else
             {
@@ -2584,14 +2584,13 @@ namespace Guiwei
             }
             _moPanel.Children.Add(MakeCard(pbody, new Thickness(16, 15, 16, 16), 14, 12));
 
-            if (data.Common == null) return;
             StackPanel commonBody = new StackPanel();
             StackPanel cHead = new StackPanel();
             cHead.Orientation = Orientation.Horizontal;
-            TextBlock ct = MakeText("旧版通用布局", 14, _c.TextPrimary, FontWeights.Bold, 0);
+            TextBlock ct = MakeText("通用布局", 14, _c.TextPrimary, FontWeights.Bold, 0);
             ct.VerticalAlignment = VerticalAlignment.Center;
             cHead.Children.Add(ct);
-            Border commonBadge = MakeBadge("仅原组合自动匹配", BadgeKind.Neutral);
+            Border commonBadge = MakeBadge(data.Common == null ? "尚未保存" : "跨屏自动适配", BadgeKind.Neutral);
             commonBadge.Margin = new Thickness(8, 0, 0, 0);
             cHead.Children.Add(commonBadge);
             commonBody.Children.Add(cHead);
@@ -2613,12 +2612,20 @@ namespace Guiwei
                     commonBody.Children.Add(l2);
                 }
             }
-            Button adopt = MakeButton("将旧版布局用于当前组合", ButtonKind.Secondary, true, delegate { ConfirmUseHistory(common); });
-            adopt.IsEnabled = hasScreens;
-            adopt.Margin = new Thickness(0, 9, 0, 0);
-            adopt.HorizontalAlignment = HorizontalAlignment.Left;
-            commonBody.Children.Add(adopt);
-            TextBlock tip = MakeText("仅对同一组显示器自动匹配。手动采用后会为当前组合保存适配结果。", 11, _c.TextMuted, FontWeights.Normal, 0);
+            var actions = new WrapPanel();
+            var global = MakeButton(common == null ? "保存为通用布局" : "用当前桌面更新通用布局", ButtonKind.Secondary, true, OnSaveGlobalClick);
+            global.IsEnabled = hasScreens;
+            global.Margin = new Thickness(0,9,10,0);
+            actions.Children.Add(global);
+            if (common != null)
+            {
+                var adopt = MakeButton("应用通用布局并设为专属", ButtonKind.Secondary, true, delegate { ConfirmUseHistory(common, true); });
+                adopt.IsEnabled = hasScreens;
+                adopt.Margin = new Thickness(0,9,0,0);
+                actions.Children.Add(adopt);
+            }
+            commonBody.Children.Add(actions);
+            TextBlock tip = MakeText("更新通用布局不会改动任何专属布局。仅在手动复原时移动图标。",11,_c.TextMuted,FontWeights.Normal,0);
             tip.Margin = new Thickness(0, 8, 0, 0);
             tip.TextWrapping = TextWrapping.Wrap;
             commonBody.Children.Add(tip);
@@ -2918,7 +2925,7 @@ namespace Guiwei
             _commandName=CommandRow(panel,"复原布局",out _restoreExamples);
             _undoName=CommandRow(panel,"撤销复原",out _undoExamples);
             _saveName=CommandRow(panel,"保存布局",out _saveExamples);
-            var note=MakeText("保存布局会将当前排列设为这组显示器的标准，并添加一条手动历史。",11.5,_c.TextSecondary,FontWeights.Normal,17);
+            var note=MakeText("首次保存默认通用，有专属或跟随新主屏时只保存当前组合。加 -p 指定专属，加 -g 指定通用。",11.5,_c.TextSecondary,FontWeights.Normal,17);
             note.Margin=new Thickness(84,0,0,10);
             note.TextWrapping=TextWrapping.Wrap;
             panel.Children.Add(note);
@@ -2985,6 +2992,15 @@ namespace Guiwei
                 var hint=MakeText(note,11.5,_c.TextSecondary,FontWeights.Normal,18);
                 hint.Margin=new Thickness(0,7,0,6);
                 examples.Children.Add(hint);
+            }
+            if (examples==_saveExamples)
+            {
+                string command=names.Length>0?names[0]:_alias.Name.Split(',')[0];
+                if (command.Length>0) {
+                    string prefix=command+(names.Length>0?"":" -s");
+                    examples.Children.Add(CopyExample(prefix+" -p",true));
+                    examples.Children.Add(CopyExample(prefix+" -g",true));
+                }
             }
         }
 
@@ -3159,10 +3175,55 @@ namespace Guiwei
             ShowToast("已重新读取当前桌面布局");
         }
 
-        private void OnSaveCurrentClick(object sender, RoutedEventArgs e)
+        private FrameworkElement BuildSaveControl(bool dedicated, bool enabled, bool primary)
         {
-            if (_ctl == null) return;
-            RunAction(delegate { _ctl.SaveCurrent(); }, "已保存当前屏幕组合的布局");
+            var group = new StackPanel { Orientation=Orientation.Horizontal, IsEnabled=enabled };
+            var kind = primary ? ButtonKind.Primary : ButtonKind.Secondary;
+            var save = MakeButton(dedicated ? "保存专属布局" : "保存通用布局", kind, false,
+                dedicated ? (RoutedEventHandler)OnSaveProfileClick : OnSaveGlobalClick);
+            save.ToolTip = dedicated ? "仅更新当前屏幕组合，保留通用布局" : "更新通用布局，现有专属布局不变";
+            save.Padding = new Thickness(12,8,12,8);
+            group.Children.Add(save);
+            var arrow = MakeButton("⌄",kind,false,null);
+            arrow.Content = new System.Windows.Shapes.Path {
+                Data = Geometry.Parse("M1,2 L6,7 L11,2"), Stroke=arrow.Foreground, StrokeThickness=1.6,
+                StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round, StrokeLineJoin=PenLineJoin.Round };
+            arrow.ToolTip="选择保存范围";
+            System.Windows.Automation.AutomationProperties.SetName(arrow,"选择保存范围");
+            arrow.Width=36;
+            arrow.Padding=new Thickness(0);
+            arrow.Margin=new Thickness(3,0,0,0);
+            group.Children.Add(arrow);
+            var options=new StackPanel();
+            var popup = new Popup { PlacementTarget=group, Placement=PlacementMode.Bottom, StaysOpen=false,
+                AllowsTransparency=true, Child=MakeCard(options,new Thickness(6),12,0) };
+            var common=MakeButton("保存为通用布局", ButtonKind.Secondary,false,delegate(object s,RoutedEventArgs e){
+                popup.IsOpen=false; OnSaveGlobalClick(s,e);
+            });
+            var profile=MakeButton("仅保存当前显示器组合", ButtonKind.Secondary,false,delegate(object s,RoutedEventArgs e){
+                popup.IsOpen=false; OnSaveProfileClick(s,e);
+            });
+            common.ToolTip="所有未设专属布局的屏幕都可使用";
+            profile.ToolTip="仅保存当前显示器和主屏，不改动通用布局";
+            common.Margin=new Thickness(0,0,0,5);
+            options.Children.Add(common);
+            options.Children.Add(profile);
+            options.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
+                if (e.Key==Key.Escape) { popup.IsOpen=false; arrow.Focus(); e.Handled=true; }
+            };
+            arrow.Click+=delegate { popup.IsOpen=true; (dedicated ? profile : common).Focus(); };
+            group.Unloaded+=delegate { popup.IsOpen=false; };
+            return group;
+        }
+
+        private void OnSaveGlobalClick(object sender, RoutedEventArgs e)
+        {
+            if (_ctl != null) RunAction(_ctl.SaveGlobal, "已保存通用布局，专属布局保持不变");
+        }
+
+        private void OnSaveProfileClick(object sender, RoutedEventArgs e)
+        {
+            if (_ctl != null) RunAction(_ctl.SaveProfile, "已保存当前屏幕组合的专属布局");
         }
 
         private void OnRestoreClick(object sender, RoutedEventArgs e)
@@ -3289,14 +3350,15 @@ namespace Guiwei
             });
         }
 
-        private void ConfirmUseHistory(Layout item)
+        private void ConfirmUseHistory(Layout item, bool useCommon = false)
         {
             if (item == null) return;
             string when = FormatTime(item.Utc);
             string msg = "将桌面图标恢复为 " + when + " 的快照（" + CountIcons(item).ToString(CultureInfo.InvariantCulture) + " 个图标、" + CountScreens(item).ToString(CultureInfo.InvariantCulture) + " 块屏幕），并设为当前组合的正确布局。恢复后可通过「撤销」回到原位置。此次恢复不会写入历史记录。";
-            ShowConfirm("恢复这份布局？", msg, "确认恢复", false, delegate
+            if (useCommon) msg = "按当前显示器适配通用布局，并将结果保存为当前组合的专属布局。原有通用布局保持不变。";
+            ShowConfirm(useCommon ? "应用通用布局？" : "恢复这份布局？", msg, "确认恢复", false, delegate
             {
-                RunLayoutAction(() => _ctl.UseHistoryAsync(item));
+                RunLayoutAction(() => useCommon ? _ctl.UseCommonAsync(item) : _ctl.UseHistoryAsync(item));
             });
         }
 
@@ -3304,7 +3366,7 @@ namespace Guiwei
         {
             if (p == null) return;
             string title = ProfileTitle(p);
-            string msg = "删除「" + title + "」后，仅当有匹配的旧版布局时才会回退。桌面图标不会移动。";
+            string msg = "删除「" + title + "」后，将优先匹配同组其他主屏的布局，其次使用通用布局。删除不会移动图标。";
             ShowConfirm("删除专属布局？", msg, "确认删除", true, delegate
             {
                 string key = p.Key == null ? "" : p.Key;

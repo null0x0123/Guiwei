@@ -33,6 +33,7 @@ public static class StateTests
             TestFreshLoad(root);
             TestKeys(root);
             TestActiveAndSetActive(root);
+            TestGenericLayoutMatching(root);
             TestFingerprint(root);
             TestStorage(root);
             TestSamplerDefaultAndNoRepeat(root);
@@ -122,7 +123,9 @@ public static class StateTests
         lib.Undo = MakeLayout("undo", 44);
         lib.Profiles.Add(new Profile { Key = "unrelated", Title = "其它", Saved = MakeLayout("other", 33) });
         Check(State.Active(lib, currentA) == common, "legacy standard matches original display");
-        Check(State.Active(lib, currentB) == null, "different monitor even with same dimensions has no default");
+        Layout mappedB = State.Active(lib, currentB);
+        Check(mappedB != null && mappedB.Screens.Count == 1 && mappedB.Icons[0].Screen == "S2",
+            "legacy common maps to different monitor with same dimensions");
         State.SetActive(lib, currentA, savedA);
         savedA.Size = 999;
         Check(State.Active(lib, currentA).Size == 22, "profile is a deep copy and overrides legacy common");
@@ -143,7 +146,9 @@ public static class StateTests
         Check(rejected && State.Active(lib,currentB).Size == 66, "reject accidental cross-display save");
         var dual=Codec.Copy<Layout>(newB);
         dual.Screens.Add(MakeDisplay("S1", false, -2560,0,2560,1440,144,100,100,18,2));
-        Check(State.Active(lib, dual)==null, "single screen does not become dual default");
+        Layout mappedDual = State.Active(lib, dual);
+        Check(mappedDual != null && mappedDual.Screens.Count == 1 && mappedDual.Icons[0].Screen == "S2",
+            "single common maps to primary of dual screens");
         State.SetActive(lib,dual,dual);
         var roundTrip=Path.Combine(root,"per-display");
         State.Save(roundTrip,lib);
@@ -168,6 +173,213 @@ public static class StateTests
         fallback.Common = common;
         fallback.Profiles.Add(new Profile { Key = keyA, Title = "空", Saved = null });
         Check(object.ReferenceEquals(State.Active(fallback, currentA), common), "matching legacy fallback");
+    }
+
+    private static void TestGenericLayoutMatching(string root)
+    {
+        Layout common = PairLayout("OLD-MAIN", "OLD-SEC", 48);
+        string commonFp = State.Fingerprint(common);
+        Library lib = new Library();
+        lib.Common = common;
+        Layout current = PairLayout("NEW-MAIN", "NEW-SEC", 48);
+
+        Layout mapped = State.Active(lib, current);
+        Check(mapped != null && !object.ReferenceEquals(mapped, common) && mapped.Screens.Count == 2,
+            "generic mapping copies common and keeps source screen count");
+        Check(IconScreen(mapped, "main") == "NEW-MAIN", "new primary inherits old primary");
+        Check(IconScreen(mapped,"sec")=="NEW-SEC" && ProjectedScreen(mapped,current,"sec")=="NEW-SEC",
+            "a replacement screen takes the matching secondary role");
+        Check(State.Fingerprint(common) == commonFp && lib.Profiles.Count == 0 && lib.History.Count == 0,
+            "generic mapping leaves saved data unchanged");
+        mapped.Size = 999;
+        mapped.Screens[0].Id = "CHANGED";
+        Layout mappedAgain = State.Active(lib, current);
+        Check(mappedAgain != null && mappedAgain.Size == 48 &&
+              IconScreen(mappedAgain, "main") == "NEW-MAIN" &&
+              State.Fingerprint(common) == commonFp,
+            "mutating active layout does not pollute common");
+
+        string storeDir = Path.Combine(root, "generic");
+        State.Save(storeDir, lib);
+        Library stored = State.Load(storeDir);
+        Check(stored.Common != null && State.Fingerprint(stored.Common) == commonFp &&
+              stored.Profiles.Count == 0,
+            "generic mapping does not pollute persisted library");
+        Layout storedMapped = State.Active(stored, current);
+        Check(storedMapped != null && IconScreen(storedMapped, "main") == "NEW-MAIN",
+            "loaded common still maps across devices");
+
+        Layout savedStandard = PairLayout("NEW-MAIN", "NEW-SEC", 55);
+        State.SetActive(lib, current, savedStandard);
+        Check(lib.Common != null && State.Fingerprint(lib.Common) == commonFp &&
+              lib.Profiles.Count == 1 && lib.Profiles[0].Key == State.Key(current),
+            "SetActive still saves only dedicated and leaves common unchanged");
+        Check(State.Fingerprint(State.Active(lib, current)) == State.Fingerprint(savedStandard),
+            "saved dedicated beats common for exact current screens");
+
+        Layout singleCommon = new Layout();
+        singleCommon.Size = 48;
+        singleCommon.Snap = true;
+        singleCommon.Screens.Add(TestScreen("ONE-OLD", true));
+        singleCommon.Icons.Add(MakeIcon("only", "ONE-OLD", 40, 50));
+        Library singleLib = new Library();
+        singleLib.Common = singleCommon;
+        Layout pairCurrent = PairLayout("PAIR-MAIN", "PAIR-SEC", 48);
+        Layout expanded = State.Active(singleLib, pairCurrent);
+        Check(expanded != null && expanded.Screens.Count == 1 &&
+              IconScreen(expanded, "only") == "PAIR-MAIN",
+            "single common keeps one screen when current has more screens");
+
+        Layout threeCommon = new Layout();
+        threeCommon.Size = 48;
+        threeCommon.Snap = true;
+        threeCommon.Screens.Add(TestScreen("T-MAIN", true));
+        threeCommon.Screens.Add(TestScreen("T-KNOWN", false));
+        threeCommon.Screens.Add(TestScreen("T-LOST", false));
+        threeCommon.Icons.Add(MakeIcon("tp", "T-MAIN", 40, 50));
+        threeCommon.Icons.Add(MakeIcon("tk", "T-KNOWN", 40, 50));
+        threeCommon.Icons.Add(MakeIcon("tl", "T-LOST", 40, 50));
+        Library threeLib = new Library();
+        threeLib.Common = threeCommon;
+
+        Layout solo = new Layout();
+        solo.Size = 48;
+        solo.Snap = true;
+        solo.Screens.Add(TestScreen("SOLO-MAIN", true));
+        solo.Icons.Add(MakeIcon("tp", "SOLO-MAIN", 40, 50));
+        solo.Icons.Add(MakeIcon("tk", "SOLO-MAIN", 140, 50));
+        solo.Icons.Add(MakeIcon("tl", "SOLO-MAIN", 240, 50));
+        Layout reduced = State.Active(threeLib, solo);
+        Check(reduced != null && reduced.Screens.Count == 3 &&
+              IconScreen(reduced, "tp") == "SOLO-MAIN",
+            "multi-screen common keeps source screen count on fewer screens");
+        string ph1 = IconScreen(reduced, "tk");
+        string ph2 = IconScreen(reduced, "tl");
+        Check(ph1 != null && ph2 != null && ph1 != ph2 &&
+              ph1 != "SOLO-MAIN" && ph2 != "SOLO-MAIN" &&
+              HasScreenId(reduced, ph1) && HasScreenId(reduced, ph2),
+            "multiple unmatched old secondaries keep independent placeholders");
+        Check(ProjectedScreen(reduced, solo, "tk") == "SOLO-MAIN" &&
+              ProjectedScreen(reduced, solo, "tl") == "SOLO-MAIN",
+            "unmatched old secondaries merge into current primary");
+
+        Layout swapCommon = PairLayout("OLD-P", "OLD-S", 48);
+        Library swapLib = new Library();
+        swapLib.Common = swapCommon;
+        Layout swapCurrent = new Layout();
+        swapCurrent.Size = 48;
+        swapCurrent.Snap = true;
+        swapCurrent.Screens.Add(TestScreen("OLD-P", false));
+        swapCurrent.Screens.Add(TestScreen("OLD-S", true));
+        swapCurrent.Icons.Add(MakeIcon("main", "OLD-P", 40, 50));
+        swapCurrent.Icons.Add(MakeIcon("sec", "OLD-S", 40, 50));
+        Layout swapped = State.Active(swapLib, swapCurrent);
+        Check(swapped != null && swapped.Screens.Count == 2 &&
+              IconScreen(swapped, "main") == "OLD-S" &&
+              IconScreen(swapped, "sec") == "OLD-P",
+            "old primary becomes secondary and new primary inherits old primary");
+        Check(ProjectedScreen(swapped, swapCurrent, "main") == "OLD-S" &&
+              ProjectedScreen(swapped, swapCurrent, "sec") == "OLD-P",
+            "role swap projects onto matching current screens");
+
+        Layout orderCommon = PairLayout("ORD-P", "ORD-S", 48);
+        orderCommon.Screens.Reverse();
+        Library orderLib = new Library();
+        orderLib.Common = orderCommon;
+        Layout orderCurrent1 = new Layout();
+        orderCurrent1.Size = 48;
+        orderCurrent1.Snap = true;
+        orderCurrent1.Screens.Add(TestScreen("ORD-NEW", true));
+        orderCurrent1.Screens.Add(TestScreen("ORD-S", false));
+        orderCurrent1.Icons.Add(MakeIcon("main", "ORD-NEW", 40, 50));
+        orderCurrent1.Icons.Add(MakeIcon("sec", "ORD-S", 40, 50));
+        Layout orderCurrent2 = new Layout();
+        orderCurrent2.Size = 48;
+        orderCurrent2.Snap = true;
+        orderCurrent2.Screens.Add(TestScreen("ORD-S", false));
+        orderCurrent2.Screens.Add(TestScreen("ORD-NEW", true));
+        orderCurrent2.Icons.Add(MakeIcon("main", "ORD-NEW", 40, 50));
+        orderCurrent2.Icons.Add(MakeIcon("sec", "ORD-S", 40, 50));
+        Layout order1 = State.Active(orderLib, orderCurrent1);
+        Layout order2 = State.Active(orderLib, orderCurrent2);
+        Check(order1 != null && order2 != null &&
+              State.Fingerprint(order1) == State.Fingerprint(order2) &&
+              IconScreen(order1, "main") == "ORD-NEW" &&
+              IconScreen(order1, "sec") == "ORD-S" &&
+              IconScreen(order2, "main") == "ORD-NEW" &&
+              IconScreen(order2, "sec") == "ORD-S",
+            "generic mapping ignores screen enumeration order");
+
+        Layout currentPriority = PairLayout("P-A", "P-B", 48);
+        Layout exactDedicated = PairLayout("P-A", "P-B", 31);
+        Layout adaptedDedicated = PairLayout("P-B", "P-A", 32);
+        string adaptedFp = State.Fingerprint(adaptedDedicated);
+        Layout commonPriority = PairLayout("P-A", "P-B", 33);
+        Library priorityLib = new Library();
+        priorityLib.Common = commonPriority;
+        priorityLib.Profiles.Add(new Profile { Key = State.Key(adaptedDedicated), Title = "adapt", Saved = adaptedDedicated });
+        priorityLib.Profiles.Add(new Profile { Key = State.Key(exactDedicated), Title = "exact", Saved = exactDedicated });
+        Layout exactChosen = State.Active(priorityLib, currentPriority);
+        Check(exactChosen != null && exactChosen.Size == 31 &&
+              IconScreen(exactChosen, "main") == "P-A" &&
+              IconScreen(exactChosen, "sec") == "P-B",
+            "exact dedicated beats primary adaptation and common");
+        Library adaptLib = new Library();
+        adaptLib.Common = commonPriority;
+        adaptLib.Profiles.Add(new Profile { Key = State.Key(adaptedDedicated), Title = "adapt", Saved = adaptedDedicated });
+        Layout adaptedChosen = State.Active(adaptLib, currentPriority);
+        Check(adaptedChosen != null && adaptedChosen.Size == 32 &&
+              State.Key(adaptedChosen) == State.Key(currentPriority) &&
+              IconScreen(adaptedChosen, "main") == "P-A" &&
+              IconScreen(adaptedChosen, "sec") == "P-B",
+            "dedicated primary adaptation beats common");
+        Check(State.Fingerprint(adaptedDedicated) == adaptedFp,
+            "dedicated adaptation leaves saved profile unchanged");
+        Library dedicatedOnly = new Library();
+        dedicatedOnly.Profiles.Add(new Profile { Key = State.Key(exactDedicated), Title = "only", Saved = exactDedicated });
+        Layout otherDevice = PairLayout("OTHER-A", "OTHER-B", 48);
+        Check(State.Active(dedicatedOnly, otherDevice) == null,
+            "dedicated without common never applies across devices");
+
+        Layout knownCurrent = new Layout();
+        knownCurrent.Size = 48;
+        knownCurrent.Snap = true;
+        knownCurrent.Screens.Add(TestScreen("N-MAIN", true));
+        knownCurrent.Screens.Add(TestScreen("T-KNOWN", false));
+        knownCurrent.Screens.Add(TestScreen("N-EXTRA", false));
+        knownCurrent.Icons.Add(MakeIcon("tp", "N-MAIN", 40, 50));
+        knownCurrent.Icons.Add(MakeIcon("tk", "T-KNOWN", 40, 50));
+        knownCurrent.Icons.Add(MakeIcon("tl", "N-EXTRA", 40, 50));
+        Layout knownMapped = State.Active(threeLib, knownCurrent);
+        Check(knownMapped != null && knownMapped.Screens.Count == 3 &&
+              IconScreen(knownMapped, "tp") == "N-MAIN" &&
+              IconScreen(knownMapped, "tk") == "T-KNOWN",
+            "three-screen mapping recognizes known secondary id");
+        Check(ProjectedScreen(knownMapped, knownCurrent, "tp") == "N-MAIN" &&
+              ProjectedScreen(knownMapped, knownCurrent, "tk") == "T-KNOWN" &&
+              ProjectedScreen(knownMapped, knownCurrent, "tl") == "N-EXTRA",
+            "three-screen projection keeps known secondary and uses the remaining replacement");
+
+        Layout duplicateCurrent = new Layout();
+        duplicateCurrent.Size = 48;
+        duplicateCurrent.Snap = true;
+        duplicateCurrent.Screens.Add(TestScreen("DUP", true));
+        duplicateCurrent.Screens.Add(TestScreen("DUP", false));
+        duplicateCurrent.Icons.Add(MakeIcon("main", "DUP", 40, 50));
+        Library duplicateLib = new Library();
+        duplicateLib.Common = singleCommon;
+        Check(State.Active(duplicateLib, duplicateCurrent) == null,
+            "duplicate current screen ids rejected");
+        Layout duplicateCommon = new Layout();
+        duplicateCommon.Size = 48;
+        duplicateCommon.Snap = true;
+        duplicateCommon.Screens.Add(TestScreen("SRC", true));
+        duplicateCommon.Screens.Add(TestScreen("SRC", false));
+        duplicateCommon.Icons.Add(MakeIcon("main", "SRC", 40, 50));
+        Library duplicateSourceLib = new Library();
+        duplicateSourceLib.Common = duplicateCommon;
+        Check(State.Active(duplicateSourceLib, current) == null,
+            "duplicate source screen ids rejected");
     }
 
     private static void TestFingerprint(string root)
@@ -834,6 +1046,55 @@ public static class StateTests
         d.OriginX = originX;
         d.OriginY = originY;
         return d;
+    }
+
+    private static Display TestScreen(string id, bool primary)
+    {
+        return MakeDisplay(id, primary, primary ? 0 : 1920, 0,
+            1920, 1080, 96, 100, 100, 10, 10);
+    }
+
+    private static Layout PairLayout(string primaryId, string secondaryId, int size)
+    {
+        Layout layout = new Layout();
+        layout.Utc = T(999);
+        layout.Size = size;
+        layout.Auto = true;
+        layout.Snap = true;
+        layout.Screens.Add(TestScreen(primaryId, true));
+        layout.Screens.Add(TestScreen(secondaryId, false));
+        layout.Icons.Add(MakeIcon("main", primaryId, 40, 50));
+        layout.Icons.Add(MakeIcon("sec", secondaryId, 40, 50));
+        return layout;
+    }
+
+    private static string IconScreen(Layout layout, string iconId)
+    {
+        if (layout == null || layout.Icons == null) return null;
+        for (int i = 0; i < layout.Icons.Count; i++)
+        {
+            IconItem icon = layout.Icons[i];
+            if (icon != null && icon.Id == iconId) return icon.Screen;
+        }
+        return null;
+    }
+
+    private static bool HasScreenId(Layout layout, string id)
+    {
+        if (layout == null || layout.Screens == null || id == null) return false;
+        for (int i = 0; i < layout.Screens.Count; i++)
+        {
+            Display display = layout.Screens[i];
+            if (display != null && display.Id == id) return true;
+        }
+        return false;
+    }
+
+    private static string ProjectedScreen(Layout saved, Layout live, string iconId)
+    {
+        Plan plan = Engine.Build(saved, live);
+        if (plan == null || plan.Target == null || !string.IsNullOrEmpty(plan.Error)) return null;
+        return IconScreen(plan.Target, iconId);
     }
 
     private static IconItem MakeIcon(string id, string screen, int x, int y)

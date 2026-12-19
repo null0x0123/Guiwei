@@ -38,6 +38,7 @@ namespace Guiwei
                 Directory.CreateDirectory(outputDir);
 
                 RunCase("基础演示样本完整性", TestSampleIntegrity);
+                RunCase("空库只保存一次，跨屏复原、容量保护和专属覆盖", TestOneStandard);
                 RunCase("命令注册、冲突、改名、停用、回滚与卸载", TestCommandFiles);
                 RunCase("命令参数、当前用户通道与窗口输入", TestCommands);
                 RunCase("深浅主题标题栏按钮反馈", TestCaptionStates);
@@ -228,7 +229,7 @@ namespace Guiwei
             Layout unknown = sample.History[4];
             Check(FindProfile(sample, State.Key(unknown)) == null, "笔记本历史布局不应有专属方案");
             Layout activeCommon = State.Active(sample, unknown);
-            Check(activeCommon == null, "新组合不得自动使用其他设备的布局");
+            Check(activeCommon != null && activeCommon.Icons.Count==sample.Common.Icons.Count, "新组合自动使用通用布局");
         }
 
         private static void TestCaptionStates()
@@ -263,6 +264,74 @@ namespace Guiwei
             }
         }
 
+        private static void TestOneStandard()
+        {
+            // Two disjoint groups share one destination row when the grid shrinks.
+            var source=new Layout { Size=48, Snap=true };
+            source.Screens.Add(new Display { Id="one", Primary=true, W=1200,H=1000,
+                Dpi=96,StepX=100,StepY=100,OriginX=10,OriginY=2 });
+            for(int i=0; i<18; ++i)
+                source.Icons.Add(new IconItem { Id="id"+i,Screen="one",X=10+i%3*100,Y=2+(i/3+(i>=9?4:0))*100 });
+            var ctl=new Controller(new Library(),Codec.Copy<Layout>(source));
+            var library=ctl.Data;
+            var fingerprint=Fp(source);
+            Check(State.Active(library,source)==null,"全新资料库无布局");
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Save,false).Result==0,"首次保存");
+            Check(library.Profiles.Count==0 && library.History.Count==1 && library.History[0].Source==Layout.SourceManualCommon,
+                "一次保存只有通用标准和手动通用历史");
+            var compact=new Display { Id="two",Primary=true,W=1000,H=500,Dpi=144,
+                StepX=100,StepY=100,OriginX=10,OriginY=2 };
+            var extra=new Display {Id="one",X=-1200,W=1200,H=1000,Dpi=96,StepX=100,StepY=100,OriginX=10,OriginY=2};
+            foreach (var screens in new[] {new[]{compact},new[]{extra,compact},new[]{compact,extra},new[]{source.Screens[0]}})
+            {
+                var live=Codec.Copy<Layout>(source);
+                live.Screens=new List<Display>(screens);
+                for(int i=0;i<live.Icons.Count;i++) {
+                    var icon=live.Icons[i];
+                    icon.Screen=screens[0].Id;
+                    icon.X=10+(4+i%5)*100;icon.Y=2+(i/5)*100;
+                }
+                var original=Fp(live);
+                ctl.Live=live;
+                ctl.RestoreAsync().GetAwaiter().GetResult();
+                var target=ctl.Live;
+                var primary=screens[0].Primary?screens[0]:screens[1];
+                var occupied=new HashSet<string>();
+                for(int i=0;i<target.Icons.Count;i++) {
+                    var icon=target.Icons[i];
+                    var anchor=target.Icons[i/9*9];
+                    Check(icon.Screen==primary.Id && occupied.Add(icon.X+","+icon.Y),"目标在主屏且不重叠");
+                    Check(icon.X-anchor.X==100*(i%3) && icon.Y-anchor.Y==100*(i%9/3),"空间允许时整组平移");
+                }
+                Check(Engine.Build(State.Active(library,target),target).Moves==0,"再次复原不重复移动");
+                CheckEqual(fingerprint,Fp(library.Common),"通用标准保持原始网格");
+                Check(library.Profiles.Count==0 && library.History.Count==1,"跨屏复原不会另存为专属");
+                if (primary.Id=="one") CheckEqual(fingerprint,Fp(target),"回原屏逐像素还原");
+                ctl.UndoAsync().GetAwaiter().GetResult();
+                CheckEqual(original,Fp(ctl.Live),"切换后可撤销");
+            }
+            var tooSmall=Codec.Copy<Layout>(ctl.Live);
+            tooSmall.Screens[0].W=220;tooSmall.Screens[0].H=220;
+            ctl.Live=tooSmall;
+            string notMoved=Fp(tooSmall);
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Restore,false).Result==1,"空间不足拒绝部分复原");
+            Check(ctl.Data.Undo==null && notMoved==Fp(ctl.Live) && Fp(library.Common)==fingerprint,"失败不修改桌面或存档");
+            ctl.Live=Codec.Copy<Layout>(source);
+            ctl.Live.Icons[0].X+=500;
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.SaveProfile,false).Result==0 &&
+                Fp(library.Common)==fingerprint && library.History[0].Source==Layout.SourceManualDedicated,"命令明确保存专属");
+            ctl.Live.Icons[0].X+=100;
+            ctl.SaveCurrent();
+            var dedicated=Fp(ctl.Live);
+            CheckEqual(dedicated,Fp(State.Active(library,ctl.Live)),"已有专属时默认更新专属");
+            ctl.Live.Icons[0].X+=100;
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.SaveGlobal,false).Result==0 &&
+                Fp(library.Common)==Fp(ctl.Live) && Fp(State.Active(library,ctl.Live))==dedicated,
+                "显式更新通用不改动生效的专属");
+            ctl.RemoveProfile(State.Key(ctl.Live));
+            CheckEqual(Fp(library.Common),Fp(State.Active(library,ctl.Live)),"移除专属后通用生效");
+        }
+
         private static void TestReconnect()
         {
             Layout dual = new Layout {Size=46, Snap=true};
@@ -285,10 +354,10 @@ namespace Guiwei
             single.Screens.RemoveAt(0);
             single.Screens[0].Primary=true; single.Screens[0].Y=0;
             var ctl=new Controller(new Library(), Codec.Copy<Layout>(dual));
-            ctl.SaveCurrent();
+            ctl.SaveProfile();
             ctl.Live=Codec.Copy<Layout>(single);
             Check(State.Active(ctl.Data,ctl.Live)==null,"双屏布局不得自动用到单屏");
-            ctl.SaveCurrent();
+            ctl.SaveProfile();
             ctl.Live=Codec.Copy<Layout>(shuffled);
             var canonical=State.Active(ctl.Data,ctl.Live);
             CheckEqual(Fp(dual),Fp(canonical),"重新连接后使用双屏标准");
@@ -392,7 +461,7 @@ namespace Guiwei
             State.SetActive(legacy,recent,recent);State.SetActive(legacy,three,three);
             Check(State.Active(legacy,other).Utc==200,"没有精确匹配时选最近保存的同组布局");
             other.Screens[2].Id="different";
-            Check(State.Active(legacy,other)==null,"更换物理屏幕不得误用相似组合");
+            Check(State.Active(legacy,other).Utc==100,"更换物理屏幕使用通用布局，不借用专属布局");
             other.Screens[2].Id="built";
             Check(State.Active(legacy,other)==null,"屏幕标识重复不得自动适配");
         }
@@ -540,7 +609,7 @@ namespace Guiwei
             ctl.Live = unknown;
             long beforeSaveTicks = DateTime.UtcNow.Ticks;
 
-            ctl.SaveCurrent();
+            ctl.SaveProfile();
             long afterSaveTicks = DateTime.UtcNow.Ticks;
 
             CheckEqual(Fp(Preview.Sample().Common), Fp(ctl.Data.Common), "单屏保存后保留原通用布局");
@@ -579,7 +648,7 @@ namespace Guiwei
             string commonFp = Fp(ctl.Live);
 
             long before1 = DateTime.UtcNow.Ticks;
-            ctl.SaveCurrent();
+            ctl.SaveProfile();
             long after1 = DateTime.UtcNow.Ticks;
             CheckEqualInt(initialCount + 1, ctl.Data.History.Count, "第一次手动保存新组合应立即记入历史");
             CheckEqual(Layout.SourceManualDedicated, ctl.Data.History[0].Source, "第一次手动组合来源");
@@ -588,7 +657,7 @@ namespace Guiwei
             Check(ctl.Data.History[0].Utc >= before1 && ctl.Data.History[0].Utc <= after1, "第一次手动保存使用真实UTC时间");
 
             long before2 = DateTime.UtcNow.Ticks;
-            ctl.SaveCurrent();
+            ctl.SaveProfile();
             long after2 = DateTime.UtcNow.Ticks;
             CheckEqualInt(initialCount + 2, ctl.Data.History.Count, "相同位置再次手动保存新组合仍应新增历史");
             CheckEqual(Layout.SourceManualDedicated, ctl.Data.History[0].Source, "再次手动组合来源");
@@ -931,6 +1000,9 @@ namespace Guiwei
             Check(RestoreCommand.Parse(new[]{"restore"},out command) && command==LayoutCommand.Restore,"默认复原");
             Check(RestoreCommand.Parse(new[]{"--restore","--instant"},out command) && command==LayoutCommand.Instant,"单次跳过动画");
             Check(RestoreCommand.Parse(new[]{"--save"},out command) && command==LayoutCommand.Save,"保存当前标准");
+            Check(RestoreCommand.Parse(new[]{"--save","--profile"},out command) && command==LayoutCommand.SaveProfile,"保存专属");
+            Check(RestoreCommand.Parse(new[]{"--save","--global"},out command) && command==LayoutCommand.SaveGlobal,"保存通用");
+            Check(!RestoreCommand.Parse(new[]{"--save","--profile","--global"},out command),"拒绝混用通用和专属");
             Check(!RestoreCommand.Parse(new[]{"--save","--instant"},out command),"保存禁止混用参数");
             Check(RestoreCommand.Parse(new[]{"--undo"},out command) && command==LayoutCommand.Undo,"撤销");
             Check(RestoreCommand.Parse(new[]{"-z","-i"},out command) && command==LayoutCommand.UndoInstant,"立即撤销");
@@ -946,9 +1018,10 @@ namespace Guiwei
             {
                 var replies=Task.Run(delegate {return new[]{RestoreChannel.Send(key,LayoutCommand.Restore),
                     RestoreChannel.Send(key,LayoutCommand.Instant),RestoreChannel.Send(key,LayoutCommand.Undo),
-                    RestoreChannel.Send(key,LayoutCommand.UndoInstant),RestoreChannel.Send(key,LayoutCommand.Save)};});
+                    RestoreChannel.Send(key,LayoutCommand.UndoInstant),RestoreChannel.Send(key,LayoutCommand.Save),
+                    RestoreChannel.Send(key,LayoutCommand.SaveProfile),RestoreChannel.Send(key,LayoutCommand.SaveGlobal)};});
                 PumpUntil(replies,12000);
-                Check(count==5 && replies.Result[4]==5 && replies.Result[0]==1 && replies.Result[1]==2 && replies.Result[2]==3 && replies.Result[3]==4,"传递五种不同操作");
+                Check(count==7 && replies.Result[5]==6 && replies.Result[6]==7 && replies.Result[4]==5 && replies.Result[0]==1 && replies.Result[1]==2 && replies.Result[2]==3 && replies.Result[3]==4,"传递七种不同操作");
             }
             var ctl = new Controller(Preview.Sample(),Preview.Demo());
             string before=Fp(ctl.Live);

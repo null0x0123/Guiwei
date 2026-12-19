@@ -7,6 +7,8 @@ using System.Text;
 
 namespace Guiwei
 {
+    internal enum LayoutMatch { None, Dedicated, PrimarySwitch, Universal }
+
     public static class State
     {
         private const string PrimaryFileName = "guiwei.dat";
@@ -277,80 +279,132 @@ namespace Guiwei
 
         public static Layout Active(Library lib, Layout current)
         {
-            if (lib == null || current == null) return null;
-            string key = Key(current);
-            if (lib.Profiles != null)
-            {
-                Profile p = lib.Profiles.Find(x => x != null && x.Key == key && x.Saved != null);
-                if (p != null && Key(p.Saved) == key) return p.Saved;
-            }
-            // Old releases shared a single default across all monitor sets. Preserve it
-            // in place, but only automatically apply it to the set where it was saved.
-            if (lib.Common != null && Key(lib.Common) == key) return lib.Common;
+            LayoutMatch match;
+            return Resolve(lib, current, out match);
+        }
 
+        // Match the saved standard first. Only a manual save can replace that
+        // standard. Adaptation always starts over from its original grid.
+        internal static Layout Resolve(Library lib, Layout current, out LayoutMatch match)
+        {
+            match = LayoutMatch.None;
             string currentSet, currentPrimary;
-            if (!TryScreenSet(current, out currentSet, out currentPrimary)) return null;
-
+            if (lib == null || !TryScreenSet(current, out currentSet, out currentPrimary)) return null;
+            string key = Key(current);
             Layout source = null;
-            string sourcePrimary = null;
             if (lib.Profiles != null)
             {
-                for (int i = 0; i < lib.Profiles.Count; i++)
+                foreach (var p in lib.Profiles)
                 {
-                    Profile p = lib.Profiles[i];
-                    if (p == null || p.Saved == null || p.Key == null) continue;
-                    string setKey, primaryId;
-                    if (!TryScreenSet(p.Saved, out setKey, out primaryId)) continue;
-                    if (setKey != currentSet || primaryId == currentPrimary) continue;
-                    if (Key(p.Saved) != p.Key) continue;
-                    if (source == null || p.Saved.Utc > source.Utc)
+                    if (p == null || p.Saved == null || p.Key != Key(p.Saved)) continue;
+                    string setKey, primary;
+                    if (!TryScreenSet(p.Saved, out setKey, out primary) || setKey != currentSet) continue;
+                    if (p.Key == key)
                     {
-                        source = p.Saved;
-                        sourcePrimary = primaryId;
+                        match = LayoutMatch.Dedicated;
+                        return p.Saved;
                     }
+                    if (source == null || p.Saved.Utc > source.Utc) source = p.Saved;
                 }
             }
-            if (source == null && lib.Common != null)
+            if (source != null)
             {
-                string setKey, primaryId;
-                if (TryScreenSet(lib.Common, out setKey, out primaryId) &&
-                    setKey == currentSet && primaryId != currentPrimary)
-                {
-                    source = lib.Common;
-                    sourcePrimary = primaryId;
-                }
+                match = LayoutMatch.PrimarySwitch;
+                return MapScreens(source, current);
             }
-            if (source == null) return null;
 
-            // Swap only the two roles on a copy. Engine.Build needs the source
-            // geometry and grid to project each group onto its new display.
-            Layout adapted = Codec.Copy<Layout>(source);
-            if (adapted == null) return null;
-            for (int i = 0; i < adapted.Screens.Count; i++)
+            string commonSet, commonPrimary;
+            if (!TryScreenSet(lib.Common, out commonSet, out commonPrimary)) return null;
+            match = LayoutMatch.Universal;
+            return commonSet == currentSet && commonPrimary == currentPrimary
+                ? lib.Common : MapScreens(lib.Common, current);
+        }
+
+        // Preserve the source geometry for Engine.Build. Map roles first,
+        // then known secondary devices, then replacements by relative direction.
+        private static Layout MapScreens(Layout source, Layout current)
+        {
+            Display from = source.Screens.Find(d => d.Primary);
+            Display to = current.Screens.Find(d => d.Primary);
+            var map = new Dictionary<string,string>(StringComparer.Ordinal);
+            map[from.Id] = to.Id;
+            var available = current.Screens.FindAll(d => !d.Primary);
+            var remaining = source.Screens.FindAll(d => !d.Primary);
+            remaining.RemoveAll(delegate(Display old) {
+                var same = available.Find(d => d.Id == old.Id);
+                if (same == null) return false;
+                map[old.Id] = same.Id;
+                available.Remove(same);
+                return true;
+            });
+
+            // With the same devices, the two primary roles trade places.
+            var wasSecondary = remaining.Find(d => d.Id == to.Id);
+            var wasPrimary = available.Find(d => d.Id == from.Id);
+            if (wasSecondary != null && wasPrimary != null)
             {
-                Display d = adapted.Screens[i];
-                if (d == null) continue;
-                if (d.Id == sourcePrimary) d.Id = currentPrimary;
-                else if (d.Id == currentPrimary) d.Id = sourcePrimary;
+                map[wasSecondary.Id] = wasPrimary.Id;
+                remaining.Remove(wasSecondary);
+                available.Remove(wasPrimary);
             }
-            if (adapted.Icons != null)
+
+            remaining.Sort((a,b) => StringComparer.Ordinal.Compare(a.Id,b.Id));
+            available.Sort((a,b) => StringComparer.Ordinal.Compare(a.Id,b.Id));
+            while (remaining.Count != 0 && available.Count != 0)
             {
-                for (int i = 0; i < adapted.Icons.Count; i++)
+                double best = double.MaxValue;
+                Display old = null, next = null;
+                foreach (var a in remaining)
+                foreach (var b in available)
                 {
-                    IconItem icon = adapted.Icons[i];
-                    if (icon == null) continue;
-                    if (icon.Screen == sourcePrimary) icon.Screen = currentPrimary;
-                    else if (icon.Screen == currentPrimary) icon.Screen = sourcePrimary;
+                    double angle = Math.Abs(Direction(a,from) - Direction(b,to));
+                    double distance = Math.Min(angle,2*Math.PI-angle);
+                    if (distance >= best) continue;
+                    best = distance;
+                    old = a; next = b;
                 }
+                map[old.Id] = next.Id;
+                remaining.Remove(old);
+                available.Remove(next);
             }
-            return Key(adapted) == key ? adapted : null;
+
+            // When screens disappear, leave distinct source grids for the
+            // engine to merge onto the primary and resolve collisions there.
+            int n = 0;
+            foreach (var old in remaining)
+            {
+                string missing;
+                do { missing = "guiwei:absent:" + (++n).ToString(CultureInfo.InvariantCulture); }
+                while (current.Screens.Exists(d => d.Id == missing));
+                map[old.Id] = missing;
+            }
+            var adapted = Codec.Copy<Layout>(source);
+            foreach (var screen in adapted.Screens) screen.Id = map[screen.Id];
+            foreach (var icon in adapted.Icons)
+            {
+                string destination;
+                if (icon != null && map.TryGetValue(icon.Screen ?? "", out destination)) icon.Screen = destination;
+            }
+            return adapted;
+        }
+
+        private static double Direction(Display screen, Display primary)
+        {
+            return Math.Atan2((double)screen.Y - primary.Y + (screen.H - (double)primary.H) / 2,
+                              (double)screen.X - primary.X + (screen.W - (double)primary.W) / 2);
+        }
+
+        internal static bool ValidScreens(Layout layout)
+        {
+            string set, primary;
+            return TryScreenSet(layout, out set, out primary);
         }
 
         private static bool TryScreenSet(Layout layout, out string setKey, out string primaryId)
         {
             setKey = null;
             primaryId = null;
-            if (layout == null || layout.Screens == null || layout.Screens.Count < 2) return false;
+            if (layout == null || layout.Screens == null || layout.Screens.Count == 0) return false;
             List<string> ids = new List<string>();
             for (int i = 0; i < layout.Screens.Count; i++)
             {

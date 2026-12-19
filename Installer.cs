@@ -152,7 +152,7 @@ namespace GuiweiSetup
     internal static class Product
     {
         public const string Name = "归位";
-        public const string Version = "1.10.1";
+        public const string Version = "1.11";
         public const string PayloadResource = "Guiwei.Payload";
         public const string GuiweiFileName = "Guiwei.exe";
         public const string UninstallerFileName = "Uninstall.exe";
@@ -611,7 +611,7 @@ namespace GuiweiSetup
                 key.SetValue("UninstallString", Product.BuildUninstallCommand(), RegistryValueKind.String);
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
                 key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                key.SetValue("Comments", "归位 v1.10.1 桌面图标布局工具", RegistryValueKind.String);
+                key.SetValue("Comments", "归位 v1.11 桌面图标布局工具", RegistryValueKind.String);
             }
         }
 

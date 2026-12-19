@@ -174,19 +174,24 @@ namespace Guiwei
             }
         }
 
-        public void SaveCurrent()
+        public void SaveCurrent() { SaveLayout(null); }
+        public void SaveProfile() { SaveLayout(true); }
+        public void SaveGlobal() { SaveLayout(false); }
+
+        private void SaveLayout(bool? dedicated)
         {
             Enter();
             try
             {
-                if (Demo)
+                if (Demo) Data = NormalizeLibrary(Data);
+                else ReloadAll();
+                if (!dedicated.HasValue)
                 {
-                    Data = NormalizeLibrary(Data);
-                    CaptureAndSaveStandard(false);
-                    return;
+                    LayoutMatch match;
+                    State.Resolve(Data, Live, out match);
+                    dedicated = match == LayoutMatch.Dedicated || match == LayoutMatch.PrimarySwitch;
                 }
-                ReloadAll();
-                CaptureAndSaveStandard(true);
+                CaptureAndSaveStandard(!Demo, dedicated.Value);
             }
             finally
             {
@@ -349,7 +354,10 @@ namespace Guiwei
             }
         }
 
-        public async Task UseHistoryAsync(Layout l)
+        public Task UseHistoryAsync(Layout l) { return AdoptAsync(l, false); }
+        internal Task UseCommonAsync(Layout l) { return AdoptAsync(l, true); }
+
+        private async Task AdoptAsync(Layout l, bool useCommon)
         {
             Enter();
             try
@@ -364,14 +372,18 @@ namespace Guiwei
                     throw new InvalidOperationException("历史布局无效，无法使用。");
                 }
 
+                if (Demo) Data = NormalizeLibrary(Data);
+                else ReloadAll();
+                if (useCommon)
+                {
+                    snapshot = State.Active(new Library {Common=snapshot}, Live);
+                    if (snapshot == null) throw new InvalidOperationException("无法适配通用布局，请检查显示器连接。");
+                }
                 if (Demo)
                 {
-                    Data = NormalizeLibrary(Data);
                     UseHistoryDemo(snapshot);
                     return;
                 }
-
-                ReloadAll();
                 EnsureAutoArrangeOff(Live);
                 Plan plan = BuildPlanChecked(snapshot, Live);
                 Layout original = Codec.Copy<Layout>(Live);
@@ -703,7 +715,7 @@ namespace Guiwei
             Live = current;
         }
 
-        private void CaptureAndSaveStandard(bool persist)
+        private void CaptureAndSaveStandard(bool persist, bool dedicated)
         {
             if (Live == null)
             {
@@ -719,8 +731,11 @@ namespace Guiwei
             Library backup = persist ? Codec.Copy<Library>(Data) : null;
             try
             {
-                State.SetActive(Data, Live, captured);
-                State.RecordManualHistory(Data, captured, true, captured.Utc);
+                if (!State.ValidScreens(Live))
+                    throw new InvalidOperationException("显示器信息不完整，请刷新后重试。");
+                if (dedicated) State.SetActive(Data, Live, captured);
+                else Data.Common = captured;
+                State.RecordManualHistory(Data, captured, dedicated, captured.Utc);
 
                 if (persist)
                 {
@@ -748,7 +763,8 @@ namespace Guiwei
                 throw new InvalidOperationException("保存当前布局失败：" + ex.Message, ex);
             }
 
-            Status = "已为当前屏幕组合单独保存标准布局。";
+            Status = dedicated ? "已为当前屏幕组合单独保存标准布局。" :
+                "已保存通用布局。专属布局优先，其他屏幕自动适配。";
         }
 
         private void AdoptVerifiedLayout(Layout snapshot)

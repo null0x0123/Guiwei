@@ -24,7 +24,7 @@ namespace Guiwei
     }
 
     // Values 1 and 2 are also understood by 1.8. Unknown operations must never fall through to restore.
-    internal enum LayoutCommand : byte { Restore=1, Instant=2, Undo=3, UndoInstant=4, Save=5 }
+    internal enum LayoutCommand : byte { Restore=1, Instant=2, Undo=3, UndoInstant=4, Save=5, SaveProfile=6, SaveGlobal=7 }
 
     internal static class RestoreCommand
     {
@@ -32,20 +32,25 @@ namespace Guiwei
         {
             command = 0;
             if (args == null || args.Length < 1 || args.Length > 2) return false;
-            bool instant = args.Length == 2;
-            if (instant && !string.Equals(args[1], "--instant", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(args[1], "-i", StringComparison.OrdinalIgnoreCase)) return false;
+            bool hasOption = args.Length == 2;
+            string extra = hasOption ? args[1] : null;
+            bool extraInstant = hasOption && (string.Equals(extra, "--instant", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(extra, "-i", StringComparison.OrdinalIgnoreCase));
             switch ((args[0] ?? "").ToLowerInvariant())
             {
                 case "save": case "--save": case "-s":
-                    if (instant) return false;
-                    command = LayoutCommand.Save;
+                    if (!hasOption) command = LayoutCommand.Save;
+                    else if (string.Equals(extra, "--profile", StringComparison.OrdinalIgnoreCase)) command = LayoutCommand.SaveProfile;
+                    else if (string.Equals(extra, "--global", StringComparison.OrdinalIgnoreCase)) command = LayoutCommand.SaveGlobal;
+                    else return false;
                     return true;
                 case "restore": case "--restore":
-                    command = instant ? LayoutCommand.Instant : LayoutCommand.Restore;
+                    if (hasOption && !extraInstant) return false;
+                    command = hasOption ? LayoutCommand.Instant : LayoutCommand.Restore;
                     return true;
                 case "undo": case "--undo": case "-z":
-                    command = instant ? LayoutCommand.UndoInstant : LayoutCommand.Undo;
+                    if (hasOption && !extraInstant) return false;
+                    command = hasOption ? LayoutCommand.UndoInstant : LayoutCommand.Undo;
                     return true;
                 default: return false;
             }
@@ -60,6 +65,12 @@ namespace Guiwei
                 {
                     case LayoutCommand.Save:
                         controller.SaveCurrent();
+                        break;
+                    case LayoutCommand.SaveProfile:
+                        controller.SaveProfile();
+                        break;
+                    case LayoutCommand.SaveGlobal:
+                        controller.SaveGlobal();
                         break;
                     case LayoutCommand.Restore: case LayoutCommand.Instant:
                         await controller.RestoreAsync(command == LayoutCommand.Instant);
@@ -152,7 +163,7 @@ namespace Guiwei
                     {
                         if (await pipe.ReadAsync(request,0,1).ConfigureAwait(false) != 1) return;
                     }
-                    if (request[0] < 1 || request[0] > (byte)LayoutCommand.Save) return;
+                    if (request[0] < 1 || request[0] > (byte)LayoutCommand.SaveGlobal) return;
                     Task<int> pending = await ui.InvokeAsync<Task<int>>(() => run((LayoutCommand)request[0])).Task.ConfigureAwait(false);
                     int code = await pending.ConfigureAwait(false);
                     pipe.WriteByte((byte)code);

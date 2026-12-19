@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace Guiwei
@@ -671,6 +671,9 @@ namespace Guiwei
                     displaced.Add(idx);
                 }
             }
+
+            // Try an intact translation before splitting a group over spare cells.
+            ShiftConflictingGroups(plans, groupMembers, grids, blockedFree);
 
             // 网格期望位置冲突与溢出
             Dictionary<string, List<int>> cellGroups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
@@ -1535,6 +1538,86 @@ namespace Guiwei
             }
         }
 
+        // Reserve all original destinations, so moving one group cannot create a
+        // new conflict with a different group. Fixed and free icons stay put.
+        private static void ShiftConflictingGroups(List<IconPlan> plans, Dictionary<int,List<int>> groups,
+            ScreenGrid[] grids, bool[][] blocked)
+        {
+            if (groups.Count == 0) return;
+            var occupied = new Dictionary<long,int>[grids.Length];
+            for (int i=0; i<grids.Length; ++i) occupied[i] = new Dictionary<long,int>();
+            foreach (var p in plans)
+                if (p.DesiredGrid) ReserveCell(occupied[p.TargetScreen],p,1);
+
+            // Move small groups first. Break ties by the original source, not by
+            // Explorer enumeration order or the current (possibly shuffled) positions.
+            var ordered = new List<List<int>>(groups.Values);
+            ordered.Sort(delegate(List<int> a, List<int> b) {
+                int c = a.Count.CompareTo(b.Count);
+                if (c!=0) return c;
+                var left=plans[a[0]];
+                var right=plans[b[0]];
+                c=String.CompareOrdinal(left.Saved.Screen,right.Saved.Screen);
+                if (c!=0) return c;
+                return MinCell(a,plans).CompareTo(MinCell(b,plans));
+            });
+            foreach (var group in ordered)
+            {
+                if (group.Count < 2) continue;
+                int index = plans[group[0]].TargetScreen;
+                var cells = occupied[index];
+                var grid = grids[index];
+                foreach (int i in group) ReserveCell(cells,plans[i],-1);
+                // Limit the local search. Large overflows still use the general
+                // displacement solver, which can place icons on another screen.
+                bool placed = false;
+                for (int r=0; r<=12 && !placed; ++r)
+                for (int y=-r; y<=r && !placed; ++y)
+                {
+                    int span = r - Math.Abs(y);
+                    for (int x=-span; x<=span; x+=Math.Max(1,span*2))
+                    {
+                        bool fits = true;
+                        foreach (int i in group)
+                        {
+                            var p = plans[i];
+                            int col=p.DesiredCol+x, row=p.DesiredRow+y;
+                            if (col<0 || row<0 || col>=grid.Cols || row>=grid.Rows ||
+                                blocked[index][row*grid.Cols+col] || cells.ContainsKey(CellKey(col,row)))
+                            { fits=false; break; }
+                        }
+                        if (!fits) continue;
+                        foreach (int i in group)
+                        {
+                            var p=plans[i];
+                            p.DesiredCol+=x; p.DesiredRow+=y;
+                            p.DesiredX+=x*grid.StepX; p.DesiredY+=y*grid.StepY;
+                            p.GlobalX=(long)grid.Disp.X+p.DesiredX; p.GlobalY=(long)grid.Disp.Y+p.DesiredY;
+                        }
+                        placed=true;
+                        break;
+                    }
+                }
+                foreach (int i in group) ReserveCell(cells,plans[i],1);
+            }
+        }
+
+        private static long MinCell(List<int> group, List<IconPlan> plans)
+        {
+            long min=long.MaxValue;
+            foreach (int i in group) min=Math.Min(min,CellKey(plans[i].SourceCol,plans[i].SourceRow));
+            return min;
+        }
+
+        private static void ReserveCell(Dictionary<long,int> cells, IconPlan p, int change)
+        {
+            long key=CellKey(p.DesiredCol,p.DesiredRow);
+            int count;
+            cells.TryGetValue(key,out count);
+            if (count+change==0) cells.Remove(key);
+            else cells[key]=count+change;
+        }
+
         private static void MapAxis(int min, int max, int oldN, int newN, out int newMin, out int shift)
         {
             int n = max - min + 1;
@@ -1567,7 +1650,11 @@ namespace Guiwei
                 {
                     double oldCenter = ((double)min + (double)max) / 2.0;
                     double newCenter = oldCenter * (double)(newN - 1) / (double)(oldN - 1);
-                    target = (int)Math.Round(newCenter - (double)(n - 1) / 2.0, MidpointRounding.AwayFromZero);
+                    // A perfectly centered block can straddle two equally near
+                    // cells after a parity change. Keep the leading (top/left)
+                    // one, independent of display enumeration and floating point.
+                    target = lo == hi ? (newN - n) / 2 :
+                        (int)Math.Round(newCenter - (double)(n - 1) / 2.0, MidpointRounding.AwayFromZero);
                 }
             }
             if (target < 0) target = 0;
