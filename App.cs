@@ -297,7 +297,7 @@ namespace Guiwei
             }
         }
 
-        public async Task UndoAsync()
+        public async Task UndoAsync(bool instant = false)
         {
             Enter();
             try
@@ -311,13 +311,13 @@ namespace Guiwei
                 ReloadAll();
                 if (Data.Undo == null)
                 {
-                    throw new InvalidOperationException("没有可撤销的恢复操作。");
+                    throw new UndoUnavailableException();
                 }
                 EnsureUndoCombination();
                 Layout snapshot = Codec.Copy<Layout>(Data.Undo);
                 if (snapshot == null)
                 {
-                    throw new InvalidOperationException("没有可撤销的恢复操作。");
+                    throw new UndoUnavailableException();
                 }
                 EnsureAutoArrangeOff(Live);
                 Plan plan = BuildPlanChecked(snapshot, Live);
@@ -325,7 +325,7 @@ namespace Guiwei
                 if (plan.Moves > 0)
                 {
                     Layout target = Codec.Copy<Layout>(plan.Target);
-                    Layout verified = await ApplyAsync(original, target, Data.Settings.Motion);
+                    Layout verified = await ApplyAsync(original, target, instant ? 0 : Data.Settings.Motion);
                     Live = verified;
                 }
 
@@ -1216,7 +1216,7 @@ namespace Guiwei
         private void EnsureUndoCombination()
         {
             if (State.Key(Data.Undo) != State.Key(Live))
-                throw new InvalidOperationException("撤销备份属于另一组显示器。请切回原组合后再撤销。");
+                throw new UndoUnavailableException(true);
         }
 
         private void UndoDemo()
@@ -1224,13 +1224,13 @@ namespace Guiwei
             Data = NormalizeLibrary(Data);
             if (Data.Undo == null)
             {
-                throw new InvalidOperationException("没有可撤销的恢复操作。");
+                throw new UndoUnavailableException();
             }
             EnsureUndoCombination();
             Layout snapshot = Codec.Copy<Layout>(Data.Undo);
             if (snapshot == null)
             {
-                throw new InvalidOperationException("没有可撤销的恢复操作。");
+                throw new UndoUnavailableException();
             }
             EnsureAutoArrangeOff(Live);
             Plan plan = BuildPlanChecked(snapshot, Live);
@@ -2246,7 +2246,7 @@ namespace Guiwei
             try
             {
                 commands = new RestoreChannel(InstanceNames.Create().MutexName, dispatcher,
-                    instant => RestoreCommand.Execute(controller, instant, exitRequested || disposed));
+                    command => RestoreCommand.Execute(controller, command, exitRequested || disposed));
             }
             catch (Exception ex) { controller.Status = "命令行暂不可用：" + ex.Message; }
         }
@@ -2667,9 +2667,9 @@ namespace Guiwei
             bool exit = HasArgument(args, "--exit");
             InstanceNames names = InstanceNames.Create();
 
-            bool instant;
-            if (RestoreCommand.Parse(args, out instant))
-                return RestoreCommand.Run(names.MutexName, instant);
+            LayoutCommand command;
+            if (RestoreCommand.Parse(args, out command))
+                return RestoreCommand.Run(names.MutexName, command);
             if (args != null && args.Length != 0 && (args.Length != 1 || !(exit || settings || background))) return 2;
             if (exit)
             {

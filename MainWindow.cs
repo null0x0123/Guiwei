@@ -363,6 +363,7 @@ namespace Guiwei
         }
 
         private readonly Controller _ctl;
+        private readonly PreviewIcons _icons;
         private bool _dark;
         private int _accent;
         private Palette _c;
@@ -420,7 +421,7 @@ namespace Guiwei
         private CheckBox _commandSwitch, _instantSwitch;
         private TextBox _commandName;
         private TextBlock _commandHint;
-        private Button _copyCommand;
+        private WrapPanel _restoreExamples, _undoExamples;
         private ComboBox _appearanceCombo;
         private ComboBox _accentCombo;
         private bool _previewShowAll;
@@ -432,6 +433,8 @@ namespace Guiwei
             _ctl = ctl;
             if (ctl != null && !ctl.Demo)
             {
+                _icons = new PreviewIcons(Dispatcher);
+                IsVisibleChanged += delegate { _icons.Request(IsVisible ? _ctl.Live : null); };
                 _aliasStore = new CommandAlias(System.Reflection.Assembly.GetExecutingAssembly().Location);
                 try { _alias = _aliasStore.Load(); }
                 catch (Exception ex) { ctl.Status = ex.Message; }
@@ -1460,6 +1463,7 @@ namespace Guiwei
             if (hasScreens)
             {
                 LayoutView view = new LayoutView(data, _dark, focusScreenId, showScreenLabels);
+                view.UseIcons(_icons);
                 view.Height = height - 2;
                 view.HorizontalAlignment = HorizontalAlignment.Stretch;
                 view.VerticalAlignment = VerticalAlignment.Center;
@@ -1703,6 +1707,7 @@ namespace Guiwei
                     tabs.Children.Add(tab);
                 }
                 LayoutView view = new LayoutView(live, _dark, currentAll ? null : currentId, true);
+                view.UseIcons(_icons);
                 view.HorizontalAlignment = HorizontalAlignment.Stretch;
                 view.VerticalAlignment = VerticalAlignment.Stretch;
                 AttachRoundedClip(view, 11);
@@ -1997,6 +2002,7 @@ namespace Guiwei
             Layout active = live != null ? SafeActive(data, live) : null;
 
             UpdateSidebar();
+            if (_icons!=null && IsVisible) _icons.Request(live);
             BuildOverview(data, live, key, cur, active);
             BuildHistory(data);
             BuildMonitors(data, live, key, cur, active);
@@ -2902,22 +2908,23 @@ namespace Guiwei
             panel.Children.Add(BuildToggleRow("命令行复原", "在 PowerShell 或 CMD 中输入短命令即可复原。启用后会添加到当前用户的 PATH。", _commandSwitch));
             panel.Children.Add(MakeSeparator());
 
-            _commandName = MakeTextBox(_alias.Name, 126, false, null);
-            _commandName.MaxLength = 24;
+            _commandName = MakeTextBox(_alias.Name, Double.NaN, false, null);
+            _commandName.MaxLength = 512;
+            _commandName.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _commandName.Margin = new Thickness(0,8,0,6);
             _commandName.LostKeyboardFocus += delegate { SaveAlias(); };
             _commandName.KeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Key == Key.Enter) { SaveAlias(); e.Handled = true; }
             };
-            _copyCommand = MakeButton("复制命令", ButtonKind.Secondary, true, delegate {
-                if (!_alias.Enabled) return;
-                try { Clipboard.SetText(_alias.Name); ShowToast("已复制命令  " + _alias.Name); }
-                catch { ShowToast("剪贴板正忙，请稍后再试"); }
-            });
-            _copyCommand.Margin = new Thickness(8,0,0,0);
-            var entry = new StackPanel { Orientation = Orientation.Horizontal };
-            entry.Children.Add(_commandName);
-            entry.Children.Add(_copyCommand);
-            panel.Children.Add(BuildElementRow("命令名称", "例如 gw、归位。按回车或移开焦点自动保存。", entry));
+            var title=MakeText("命令名称",12.5,_c.TextPrimary,FontWeights.SemiBold,0);
+            title.Margin=new Thickness(0,8,0,4);
+            panel.Children.Add(title);
+            var desc=MakeText("多个名称用逗号或空格分隔，例如 gw, 归位, desk。按回车或移开焦点自动保存。",11.5,_c.TextSecondary,FontWeights.Normal,17);
+            desc.TextWrapping=TextWrapping.Wrap;
+            panel.Children.Add(desc);
+            panel.Children.Add(_commandName);
+            _restoreExamples=CommandExamples(panel,"复原");
+            _undoExamples=CommandExamples(panel,"撤销");
             panel.Children.Add(MakeSeparator());
 
             _instantSwitch = MakeSwitch(_alias.Instant, delegate { SaveAlias(); });
@@ -2930,14 +2937,47 @@ namespace Guiwei
             _setPanel.Children.Add(MakeCard(panel,new Thickness(16,10,16,10),14,10));
         }
 
+        private WrapPanel CommandExamples(Panel panel,string label)
+        {
+            var row=new DockPanel { Margin=new Thickness(0,2,0,4) };
+            var title=MakeText(label,12.5,_c.TextSecondary,FontWeights.SemiBold,0);
+            title.Width=48;
+            title.Margin=new Thickness(0,7,0,0);
+            DockPanel.SetDock(title,Dock.Left);
+            row.Children.Add(title);
+            var list=new WrapPanel();
+            row.Children.Add(list);
+            panel.Children.Add(row);
+            return list;
+        }
+
+        private Button CopyExample(string text, bool undo)
+        {
+            var copy=MakeButton(text,undo?ButtonKind.Secondary:ButtonKind.AccentOutline,true,delegate {
+                try { Clipboard.SetText(text); ShowToast("已复制  " + text); }
+                catch { ShowToast("剪贴板正忙，请稍后再试"); }
+            });
+            copy.IsEnabled=_alias.Enabled;
+            copy.ToolTip="复制  "+text;
+            copy.MinWidth=80;
+            copy.Margin=new Thickness(0,0,8,3);
+            return copy;
+        }
+
         private void ShowAlias(string error)
         {
             _commandSwitch.IsChecked = _alias.Enabled;
             _instantSwitch.IsChecked = _alias.Instant;
-            _commandName.Text = _alias.Name;
-            _copyCommand.IsEnabled = _alias.Enabled;
+            _commandName.Text = string.Join(", ",_alias.Names);
+            _restoreExamples.Children.Clear();
+            _undoExamples.Children.Clear();
+            foreach(string alias in _alias.Names)
+            {
+                _restoreExamples.Children.Add(CopyExample(alias,false));
+                _undoExamples.Children.Add(CopyExample(alias+" -z",true));
+            }
             _commandHint.Text = error ?? (_alias.Enabled ?
-                "在新开的终端输入  " + _alias.Name + (_alias.Instant ? "  即可直接复原。" : "  即可复原。仅本次跳过动画可用  " + _alias.Name + " --instant") :
+                "点击上方命令即可复制。撤销只回到最近一次复原前的位置，追加 -i 可跳过动画。" :
                 "启用后请重新打开终端。布局已正确时直接结束，不打开窗口。");
         }
 
@@ -2947,10 +2987,11 @@ namespace Guiwei
             string name = _commandName.Text.Trim();
             bool enabled = _commandSwitch.IsChecked == true;
             bool instant = _instantSwitch.IsChecked == true;
-            if (name == _alias.Name && enabled == _alias.Enabled && instant == _alias.Instant) return;
             try
             {
-                if (!CommandAlias.ValidName(name)) throw new InvalidOperationException("请以字母或汉字开头，限 24 个字，可用数字、横线和下划线，避开系统命令。");
+                name = CommandAlias.Normalize(name,false);
+                if (name == _alias.Name && enabled == _alias.Enabled && instant == _alias.Instant) return;
+                if (enabled || name != _alias.Name) name = CommandAlias.Normalize(name,true);
                 if (_aliasStore != null)
                 {
                     _aliasStore.Set(name,enabled,instant);
@@ -2958,7 +2999,7 @@ namespace Guiwei
                 }
                 else _alias = new AliasOptions { Name=name, Instant=instant, Hash=enabled?"demo":"" };
                 ShowAlias(null);
-                ShowToast(enabled ? "命令已保存  ·  " + name : "命令设置已保存");
+                ShowToast(enabled ? "命令已保存  ·  共 " + _alias.Names.Length + " 个" : "命令设置已保存");
             }
             catch (Exception ex)
             {

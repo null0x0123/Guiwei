@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.0
 <#
 .SYNOPSIS
-    “归位” 1.8.0 可重现构建脚本。
+    “归位” 1.9.0 可重现构建脚本。
 .DESCRIPTION
     使用 Windows 自带的 .NET Framework 4.x x64 C# 编译器（C# 5）构建主程序与安装包。
     兼容 Windows PowerShell 5.1 与 PowerShell 7+（pwsh），本文件以 UTF-8 BOM 保存。
@@ -30,7 +30,7 @@ $mainSources = @(
     'Visuals.cs',
     'Flight.cs', 'DesktopMotion.cs', 'MotionGuard.cs',
     'MainWindow.cs',
-    'LayoutView.cs',
+    'LayoutView.cs', 'PreviewIcons.cs',
     'Version.cs'
 )
 
@@ -150,20 +150,21 @@ try {
         Copy-Item -LiteralPath $mainTempPath -Destination $mainFinalPath -Force
         Write-Host ("      输出: " + $mainFinalPath)
 
-        $setupTempRelative = 'scratch-build\Guiwei-Setup-1.8.exe'
+        $setupTempRelative = 'scratch-build\Guiwei-Setup-1.9.exe'
         $setupTempPath = Join-Path $scriptRoot $setupTempRelative
-        $setupFinalRoot = Join-Path $scriptRoot 'Guiwei-Setup-1.8.exe'
-        $setupFinalBin = Join-Path $binDir 'Guiwei-Setup-1.8.exe'
+        $setupFinalRoot = Join-Path $scriptRoot 'Guiwei-Setup-1.9.exe'
+        $setupFinalBin = Join-Path $binDir 'Guiwei-Setup-1.9.exe'
         $setupArgs = @()
         $setupArgs += $commonArgs
         $setupArgs += ('/out:' + $setupTempRelative)
         $setupArgs += '/resource:bin\Guiwei.exe,Guiwei.Payload'
+        $setupArgs += '/resource:scratch-build\Command.exe,Guiwei.Launcher'
         $setupArgs += '/resource:Guiwei.ico,Guiwei.Brand'
         $setupArgs += $referenceArgs
         $setupArgs += $installerSources
 
-        Write-Host '[2/2] 编译安装包 Guiwei-Setup-1.8.exe ...'
-        Invoke-Csc '安装包 Guiwei-Setup-1.8.exe' $setupArgs
+        Write-Host '[2/2] 编译安装包 Guiwei-Setup-1.9.exe ...'
+        Invoke-Csc '安装包 Guiwei-Setup-1.9.exe' $setupArgs
         Copy-Item -LiteralPath $setupTempPath -Destination $setupFinalRoot -Force
         Copy-Item -LiteralPath $setupTempPath -Destination $setupFinalBin -Force
         Write-Host ("      输出: " + $setupFinalRoot)

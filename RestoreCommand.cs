@@ -13,44 +13,77 @@ namespace Guiwei
         public NoStandardException() : base("当前屏幕组合尚未保存标准布局，请先保存当前布局。") {}
     }
 
+    internal sealed class UndoUnavailableException : InvalidOperationException
+    {
+        internal readonly bool DifferentScreens;
+        internal UndoUnavailableException(bool different = false)
+            : base(different ? "撤销备份属于另一组显示器。请切回原组合后再撤销。" : "没有可撤销的复原记录。")
+        {
+            DifferentScreens = different;
+        }
+    }
+
+    // Values 1 and 2 are also understood by 1.8. Unknown operations must never fall through to restore.
+    internal enum LayoutCommand : byte { Restore=1, Instant=2, Undo=3, UndoInstant=4 }
+
     internal static class RestoreCommand
     {
-        internal static bool Parse(string[] args, out bool instant)
+        internal static bool Parse(string[] args, out LayoutCommand command)
         {
-            instant = false;
+            command = 0;
             if (args == null || args.Length < 1 || args.Length > 2) return false;
-            if (!string.Equals(args[0], "restore", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(args[0], "--restore", StringComparison.OrdinalIgnoreCase)) return false;
-            instant = args.Length == 2;
-            return !instant || string.Equals(args[1], "--instant", StringComparison.OrdinalIgnoreCase);
+            bool instant = args.Length == 2;
+            if (instant && !string.Equals(args[1], "--instant", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(args[1], "-i", StringComparison.OrdinalIgnoreCase)) return false;
+            switch ((args[0] ?? "").ToLowerInvariant())
+            {
+                case "restore": case "--restore":
+                    command = instant ? LayoutCommand.Instant : LayoutCommand.Restore;
+                    return true;
+                case "undo": case "--undo": case "-z":
+                    command = instant ? LayoutCommand.UndoInstant : LayoutCommand.Undo;
+                    return true;
+                default: return false;
+            }
         }
 
-        internal static async Task<int> Execute(Controller controller, bool instant, bool exiting)
+        internal static async Task<int> Execute(Controller controller, LayoutCommand command, bool exiting)
         {
             if (exiting || controller.IsBusy) return 5;
             try
             {
-                await controller.RestoreAsync(instant);
+                switch (command)
+                {
+                    case LayoutCommand.Restore: case LayoutCommand.Instant:
+                        await controller.RestoreAsync(command == LayoutCommand.Instant);
+                        break;
+                    case LayoutCommand.Undo: case LayoutCommand.UndoInstant:
+                        await controller.UndoAsync(command == LayoutCommand.UndoInstant);
+                        break;
+                    default: return 2;
+                }
                 return 0;
             }
             catch (Exception ex)
             {
                 controller.Status = ex.Message;
+                var undo = ex as UndoUnavailableException;
+                if (undo != null) return undo.DifferentScreens ? 8 : 7;
                 return ex is NoStandardException ? 4 : 1;
             }
             finally { controller.NotifyChanged(); }
         }
 
-        internal static int Run(string name, bool instant)
+        internal static int Run(string name, LayoutCommand command)
         {
             try
             {
                 bool owner;
                 using (var mutex = new Mutex(true, name, out owner))
                 {
-                    if (!owner) return RestoreChannel.Send(name, instant);
+                    if (!owner) return RestoreChannel.Send(name, command);
                     // No resident instance. Do one operation, without hooks, sampling or a window.
-                    try { return Execute(new Controller(true), instant, false).GetAwaiter().GetResult(); }
+                    try { return Execute(new Controller(true), command, false).GetAwaiter().GetResult(); }
                     finally { mutex.ReleaseMutex(); }
                 }
             }
@@ -64,13 +97,13 @@ namespace Guiwei
     {
         private readonly string name;
         private readonly Dispatcher ui;
-        private readonly Func<bool,Task<int>> run;
+        private readonly Func<LayoutCommand,Task<int>> run;
         private readonly object gate = new object();
         private NamedPipeServerStream listener;
         private bool stopped;
 
         private static string ChannelName(string key) { return key.Replace('\\','_') + "_Restore18"; }
-        internal RestoreChannel(string key, Dispatcher dispatcher, Func<bool,Task<int>> action)
+        internal RestoreChannel(string key, Dispatcher dispatcher, Func<LayoutCommand,Task<int>> action)
         {
             name = ChannelName(key);
             ui = dispatcher;
@@ -112,8 +145,8 @@ namespace Guiwei
                     {
                         if (await pipe.ReadAsync(request,0,1).ConfigureAwait(false) != 1) return;
                     }
-                    if (request[0] != 1 && request[0] != 2) return;
-                    Task<int> pending = await ui.InvokeAsync<Task<int>>(() => run(request[0] == 2)).Task.ConfigureAwait(false);
+                    if (request[0] < 1 || request[0] > 4) return;
+                    Task<int> pending = await ui.InvokeAsync<Task<int>>(() => run((LayoutCommand)request[0])).Task.ConfigureAwait(false);
                     int code = await pending.ConfigureAwait(false);
                     pipe.WriteByte((byte)code);
                 }
@@ -121,7 +154,7 @@ namespace Guiwei
             }
         }
 
-        internal static int Send(string key, bool instant)
+        internal static int Send(string key, LayoutCommand command)
         {
             try
             {
@@ -129,7 +162,7 @@ namespace Guiwei
                     PipeOptions.Asynchronous,TokenImpersonationLevel.Identification))
                 {
                     pipe.Connect(4000);
-                    pipe.WriteByte((byte)(instant ? 2 : 1));
+                    pipe.WriteByte((byte)command);
                     var reply = new byte[1];
                     var read = pipe.ReadAsync(reply,0,1);
                     return read.Wait(30000) && read.Result == 1 ? reply[0] : 6;

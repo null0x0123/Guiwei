@@ -796,16 +796,36 @@ namespace Guiwei
                 Check(!CommandAlias.ValidName(bad),"应拒绝无效命令 "+bad);
             foreach(var good in new[]{"gw","归位","桌面_2","desk-reset"})
                 Check(CommandAlias.ValidName(good),"有效命令 "+good);
+            foreach(var bad in new[]{"ping","cd","dir","Ls","GCI","iex","Get-ChildItem","ipconfig","CMD","Get-Process"})
+                Check(!CommandAlias.ValidName(bad),"保留系统命令 "+bad);
             alias.Set("回到桌面",false,true);
             Check(alias.Load().Instant && !alias.Load().Enabled && path==original,"未启用时只存偏好");
             alias.Set("回到桌面",true,false);
             string first=Path.Combine(bin,"回到桌面.exe");
             Check(File.Exists(first) && File.ReadAllBytes(first)[0]==77 && path==original+";"+bin,"写入启动器并只在末尾添加目录");
+            alias.Set("回到桌面，桌面恢复,  gw19x",true,true);
+            var extra=Path.Combine(bin,"gw19x.exe");
+            Check(File.Exists(first) && File.Exists(extra) && File.Exists(Path.Combine(bin,"桌面恢复.exe")) && alias.Load().Names.Length==3,"一次添加多个中英文命令");
+            ExpectThrows<ArgumentException>(delegate{alias.Set("其他, ls",true,false);},"内置命令冲突整组拒绝");
+            ExpectThrows<ArgumentException>(delegate{alias.Set("gw19x, GW19X",true,false);},"忽略大小写的重复名称");
+            Check(alias.Load().Names.Length==3 && File.Exists(first) && File.Exists(extra),"命令组校验失败不覆盖现有入口");
             alias.Set("回到桌面",true,true);
+            Check(!File.Exists(extra) && !File.Exists(Path.Combine(bin,"桌面恢复.exe")),"删减别名移除对应入口");
             Check(alias.Load().Instant && path==original+";"+bin,"切换动画不重复注册");
             File.WriteAllText(Path.Combine(folder,"同名入口.cmd"),"already taken");
             ExpectThrows<InvalidOperationException>(delegate{alias.Set("同名入口",true,false);},"已有同名命令");
             Check(File.Exists(first) && alias.Load().Name=="回到桌面","失败保留旧名");
+            ExpectThrows<InvalidOperationException>(delegate{alias.Set("新名字,同名入口",true,false);},"PATH 冲突整组拒绝");
+            Check(!File.Exists(Path.Combine(bin,"新名字.exe")) && File.Exists(first),"不产生部分命令");
+            var settings=Path.Combine(folder,"command.v1");
+            var lines=File.ReadAllLines(settings);
+            lines[0]="Guiwei1";
+            byte[] legacy=Encoding.UTF8.GetBytes("old command");
+            File.WriteAllBytes(first,legacy);
+            using (var digest=System.Security.Cryptography.SHA256.Create()) lines[4]=BitConverter.ToString(digest.ComputeHash(legacy)).Replace("-","");
+            File.WriteAllLines(settings,lines);
+            alias.Upgrade((file,payload)=>File.WriteAllBytes(file,payload));
+            Check(File.ReadAllBytes(first)[0]==77 && alias.Load().Instant && alias.Load().Name=="回到桌面","1.8 已启用入口原地更新");
             alias.Set("桌面_2",true,true);
             string next=Path.Combine(bin,"桌面_2.exe");
             Check(!File.Exists(first) && File.Exists(next) && alias.Load().Name=="桌面_2","改名清理旧入口");
@@ -831,25 +851,56 @@ namespace Guiwei
 
         private static void TestCommands()
         {
-            bool instant;
-            Check(RestoreCommand.Parse(new[]{"restore"},out instant) && !instant,"默认复原");
-            Check(RestoreCommand.Parse(new[]{"--restore","--instant"},out instant) && instant,"单次跳过动画");
-            foreach(var args in new[]{new string[0],new[]{"--instant"},new[]{"restore","--exit"},new[]{"--settings"},new[]{"restore","--instant","other"}})
-                Check(!RestoreCommand.Parse(args,out instant),"无效组合不触发复原");
+            LayoutCommand command;
+            Check(RestoreCommand.Parse(new[]{"restore"},out command) && command==LayoutCommand.Restore,"默认复原");
+            Check(RestoreCommand.Parse(new[]{"--restore","--instant"},out command) && command==LayoutCommand.Instant,"单次跳过动画");
+            Check(RestoreCommand.Parse(new[]{"--undo"},out command) && command==LayoutCommand.Undo,"撤销");
+            Check(RestoreCommand.Parse(new[]{"-z","-i"},out command) && command==LayoutCommand.UndoInstant,"立即撤销");
+            foreach(var args in new[]{new string[0],new[]{"--instant"},new[]{"restore","--exit"},new[]{"--settings"},new[]{"restore","--instant","other"},new[]{"--undo","--exit"},new[]{"--undo","--restore"}})
+                Check(!RestoreCommand.Parse(args,out command),"无效组合不触发复原");
             var dispatcher=Dispatcher.CurrentDispatcher;
             string key="Local\\GuiweiTest_"+Guid.NewGuid().ToString("N");
             int count=0;
-            using (var server=new RestoreChannel(key,dispatcher,delegate(bool now) {
+            using (var server=new RestoreChannel(key,dispatcher,delegate(LayoutCommand op) {
                 count++;
-                return Task.FromResult(dispatcher.CheckAccess() ? (now?4:0) : 99);
+                return Task.FromResult(dispatcher.CheckAccess() ? (int)op : 99);
             }))
             {
-                var replies=Task.Run(delegate {return new[]{RestoreChannel.Send(key,false),RestoreChannel.Send(key,true),RestoreChannel.Send(key,false)};});
+                var replies=Task.Run(delegate {return new[]{RestoreChannel.Send(key,LayoutCommand.Restore),
+                    RestoreChannel.Send(key,LayoutCommand.Instant),RestoreChannel.Send(key,LayoutCommand.Undo),
+                    RestoreChannel.Send(key,LayoutCommand.UndoInstant)};});
                 PumpUntil(replies,12000);
-                Check(count==3 && replies.Result[0]==0 && replies.Result[1]==4 && replies.Result[2]==0,"同会话命令先后返回准确结果");
+                Check(count==4 && replies.Result[0]==1 && replies.Result[1]==2 && replies.Result[2]==3 && replies.Result[3]==4,"传递四种不同操作");
             }
             var ctl = new Controller(Preview.Sample(),Preview.Demo());
-            Check(RestoreCommand.Execute(ctl,true,true).Result==5,"退出期间拒绝第二次复原");
+            string before=Fp(ctl.Live);
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Undo,true).Result==5,"退出期间拒绝第二次操作");
+            Check(RestoreCommand.Execute(ctl,(LayoutCommand)42,false).Result==2 && Fp(ctl.Live)==before,"未知操作不写入");
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Restore,false).Result==0 && Fp(ctl.Live)!=before,"命令复原");
+            var after=Fp(ctl.Live);
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Instant,false).Result==0 && Fp(ctl.Data.Undo)==before,"无需复原保留撤销");
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Undo,false).Result==0 && Fp(ctl.Live)==before && ctl.Data.Undo==null,"撤销本次复原");
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.UndoInstant,false).Result==7 && Fp(ctl.Live)==before,"撤销只能执行一次");
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Instant,false).Result==0 && Fp(ctl.Live)==after,"再次复原");
+            var restored=ctl.Live;
+            ctl.Live=Codec.Copy<Layout>(ctl.Data.Profiles[1].Saved);
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.Undo,false).Result==8 && Fp(ctl.Data.Undo)==before,"换屏时保留撤销");
+            ctl.Live=restored;
+            Check(RestoreCommand.Execute(ctl,LayoutCommand.UndoInstant,false).Result==0 && Fp(ctl.Live)==before,"切回原屏立即撤销");
+            using (var atlas=new Surface(new System.Drawing.Rectangle(-60,90,24,25)))
+            {
+                atlas.Clear();
+                var testIcon=new Sprite{From=new Point(-58,90),Size=16};
+                Check(PreviewIcons.FromPixels(atlas,testIcon)==null,"透明区使用占位图标");
+                System.Runtime.InteropServices.Marshal.WriteInt32(atlas.Bits,4*(2+2*24),unchecked((int)0xff1855ba));
+                var image=PreviewIcons.FromPixels(atlas,testIcon);
+                Check(image!=null && image.IsFrozen && image.PixelWidth==16,"真实图标可跨线程使用");
+                atlas.Clear();
+                int[] sample=new int[256]; image.CopyPixels(sample,64,0);
+                Check(sample[0]==unchecked((int)0xff1855ba) && sample[255]==0,"截取独立图标像素且保留透明度");
+                testIcon.From=new Point(-1,90);
+                Check(PreviewIcons.FromPixels(atlas,testIcon)==null,"超出边界时回退");
+            }
             using (var input=new ManualResetEvent(false))
             {
                 var worker=Controller.OnLayoutThread(delegate {
@@ -912,7 +963,7 @@ namespace Guiwei
             List<Button> buttons = new List<Button>();
             CollectLogical(root, buttons);
             Check(FindButtonByContent(buttons,"保存")==null,"取消设置保存按钮");
-            var copy=FindButtonByContent(buttons,"复制命令");
+            var copy=FindButtonByContent(buttons,"gw");
             Check(copy!=null && !copy.IsEnabled,"短命令默认关闭");
             var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
             var toggle=(CheckBox)typeof(MainWindow).GetField("_commandSwitch",flags).GetValue(win);
@@ -922,7 +973,9 @@ namespace Guiwei
             alias.Text="归位";
             toggle.IsChecked=true;
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(copy.IsEnabled && alias.Text=="归位","启用自定义中文命令");
+            buttons.Clear(); CollectLogical(root,buttons);
+            Check(FindButtonByContent(buttons,"归位").IsEnabled && alias.Text=="归位","启用自定义中文命令");
+            Check(FindButtonByContent(buttons,"归位 -z").IsEnabled,"撤销命令跟随自定义名称");
             alias.Text="../cmd";
             fast.IsChecked=true;
             fast.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

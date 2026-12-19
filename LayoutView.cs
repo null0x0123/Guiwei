@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -75,6 +75,16 @@ namespace Guiwei
         private bool showScreenLabels;
         private readonly List<IconHit> hits = new List<IconHit>();
         private int hoverIndex = -1;
+        private PreviewIcons artwork;
+
+        internal void UseIcons(PreviewIcons source)
+        {
+            if (source == null) return;
+            artwork = source;
+            RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
+            Loaded += delegate { source.Changed += InvalidateVisual; InvalidateVisual(); };
+            Unloaded += delegate { source.Changed -= InvalidateVisual; };
+        }
 
         public LayoutView(Layout data, bool dark)
             : this(data, dark, null, false)
@@ -646,14 +656,21 @@ namespace Guiwei
                     continue;
                 }
 
-                int tone = ToneIndex(icon, toneCount);
-
-                if (block >= 4.0)
+                var image = artwork == null ? null : artwork.Get(icon);
+                if (image != null)
                 {
-                    dc.DrawRoundedRectangle(p.IconShadow, null,
-                        new Rect(rect.X, rect.Y + shadowOffset, rect.Width, rect.Height), corner, corner);
+                    dc.DrawImage(image,rect);
                 }
-                Sky.Icon(dc,rect,tone+i*7);
+                else
+                {
+                    int tone = ToneIndex(icon, toneCount);
+                    if (block >= 4.0)
+                    {
+                        dc.DrawRoundedRectangle(p.IconShadow, null,
+                            new Rect(rect.X, rect.Y + shadowOffset, rect.Width, rect.Height), corner, corner);
+                    }
+                    Sky.Icon(dc,rect,tone+i*7);
+                }
                 hits.Add(new IconHit(rect, NormalizeLabel(icon.Label)));
             }
         }

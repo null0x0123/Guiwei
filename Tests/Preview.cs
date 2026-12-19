@@ -64,6 +64,7 @@ namespace Guiwei
 
                 var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
                 var toggle=(CheckBox)typeof(MainWindow).GetField("_commandSwitch",flags).GetValue(win);
+                ((TextBox)typeof(MainWindow).GetField("_commandName",flags).GetValue(win)).Text="gw, 归位, desk";
                 toggle.IsChecked=true;
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 ((FrameworkElement)typeof(MainWindow).GetField("_toast",flags).GetValue(win)).Visibility=Visibility.Collapsed;

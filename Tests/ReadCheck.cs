@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 
 namespace Guiwei
@@ -76,6 +76,10 @@ namespace Guiwei
                     catch (Exception e) { Console.WriteLine("跳过图标层检查: " + e.GetType().Name); }
                 }
 
+                var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                var previews=PreviewIcons.Collect(a);
+                Console.WriteLine("预览读取图标数: "+previews.Count+"/"+iconCount+"  用时 "+elapsed.ElapsedMilliseconds+" ms");
+                foreach (var image in previews.Values) if (!image.IsFrozen || image.PixelWidth<1) return 1;
                 if (!same || plan.Moves != 0)
                 {
                     return 1;

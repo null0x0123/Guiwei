@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -14,6 +15,7 @@ namespace Guiwei
     {
         internal string Name = "gw", Target = "", Hash = "";
         internal bool Instant, AddedPath;
+        internal string[] Names { get { return Name.Split(','); } }
         internal bool Enabled { get { return Hash.Length != 0; } }
     }
 
@@ -23,6 +25,11 @@ namespace Guiwei
         private readonly Func<string> readPath;
         private readonly Action<string> writePath;
         private const string Reserved = " con prn aux nul clock console guiwei cd chdir cmd call dir copy del erase type echo exit for goto if md mkdir move path pause popd pushd rd ren rename rmdir set start time title ver vol color date cls assoc break endlocal setlocal shift prompt verify mklink ftype rem more ls pwd cat cp mv rm ps ni ri sl gl gc dir history jobs help clear alias man sleep sort select where write curl wget diff tee sc foreach count gci get command test ";
+        // Built-in names are checked even if the current process was not started by a shell.
+        private const string PowerShellNames =
+            " ac asnp cat cd cfs chdir clc clear clhy cli clp cls clv cnsn compare copy cp cpi cpp curl cvpa dbp del diff dir dnsn ebp echo epal epcsv epsn erase etsn exsn fc fhx fl foreach ft fw gal gbp gc gci gcm gcs gdr gerr ghy gi gjb gl gm gmo gp gps gpv group gsn gsnp gsv gu gv gwmi history icm iex ihy ii ipal ipcsv ipmo ipsn irm ise iwmi iwr kill lp ls man md measure mi mount move mp mv nal ndr ni nmo npssc nsn nv ogv oh popd ps pushd pwd rbp rcjb rcsn rd rdr ren ri rjb rm rmdir rmo rni rnp rp rsn rsnp rujb rv rvpa rwmi sajb sal saps sasv sbp sc select set shcm si sl sleep sls sort sp spjb spps spsv start sujb sv swmi tee trcm type wget where wjb write cd.. switch while do function filter return trap finally throw try catch class enum using param begin end process exit default else elseif in data until dynamicparam continue powershell pwsh ping ipconfig explorer taskkill tasklist notepad regedit winver whoami wmic net netsh shutdown format find findstr ";
+        private const string ShellVerbs =
+            " add clear close copy enter exit find format get hide join lock move new open optimize pop push redo remove rename reset resize search select set show skip split step switch undo unlock watch connect disconnect read receive send write out export import update test convert convertfrom convertto group measure compare limit sort start stop enable disable restart resume suspend invoke complete register unregister wait resolve save install uninstall publish expand protect unprotect backup checkpoint restore debug trace use run assert approve deny confirm grant revoke request initialize mount dismount repair sync checkpoint ";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
 
         internal CommandAlias(string app) : this(app, Path.Combine(
@@ -39,22 +46,44 @@ namespace Guiwei
             writePath = write;
         }
 
+        private static bool SafeName(string name)
+        {
+            return !string.IsNullOrEmpty(name) && Regex.IsMatch(name,@"\A[A-Za-z\u4e00-\u9fff][A-Za-z0-9_\-\u4e00-\u9fff]{0,23}\z")
+                && !Regex.IsMatch(name.ToLowerInvariant(),@"^(con|prn|aux|nul|com[0-9]|lpt[0-9])$");
+        }
+
         internal static bool ValidName(string name)
         {
-            if (string.IsNullOrEmpty(name) || !Regex.IsMatch(name, @"\A[A-Za-z\u4e00-\u9fff][A-Za-z0-9_\-\u4e00-\u9fff]{0,23}\z"))
-                return false;
+            if (!SafeName(name)) return false;
             string lower = name.ToLowerInvariant();
-            return !Reserved.Contains(" " + lower + " ") && !Regex.IsMatch(lower, @"^(com|lpt)[0-9]$");
+            string word = " " + lower + " ";
+            int dash = lower.IndexOf('-');
+            return !Reserved.Contains(word) && !PowerShellNames.Contains(word) &&
+                !(dash > 0 && ShellVerbs.Contains(" " + lower.Substring(0,dash) + " "));
+        }
+
+        internal static string Normalize(string text, bool validate)
+        {
+            var names = (text ?? "").Split(new[]{',','，','、',';','；',' ','\t'},StringSplitOptions.RemoveEmptyEntries);
+            if (names.Length==0) throw new ArgumentException("请填写至少一个命令名称。");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in names)
+            {
+                if (!SafeName(name)) throw new ArgumentException("「"+name+"」不可用。以字母或汉字开头，单个名称限 24 字，可用数字、横线、下划线。");
+                if (validate && !ValidName(name)) throw new ArgumentException("「"+name+"」是系统或终端保留命令，请换个名称。");
+                if (!seen.Add(name)) throw new ArgumentException("「"+name+"」重复了，命令名不区分大小写。");
+            }
+            return string.Join(",",names);
         }
 
         internal AliasOptions Load()
         {
             if (!File.Exists(config)) return new AliasOptions();
             var d = File.ReadAllLines(config,Utf8);
-            if (d.Length != 6 || d[0] != "Guiwei1" || !ValidName(d[1]) ||
+            if (d.Length != 6 || (d[0] != "Guiwei1" && d[0] != "Guiwei2") ||
                 (d[4].Length != 0 && !Regex.IsMatch(d[4], @"\A[0-9A-F]{64}\z")))
                 throw new InvalidDataException("命令配置无效，已保留原文件。");
-            return new AliasOptions { Name=d[1], Target=d[2], Instant=d[3]=="1", Hash=d[4], AddedPath=d[5]=="1" };
+            return new AliasOptions { Name=Normalize(d[1],false), Target=d[2], Instant=d[3]=="1", Hash=d[4], AddedPath=d[5]=="1" };
         }
 
         private static bool Same(string a,string b) { return string.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
@@ -78,17 +107,31 @@ namespace Guiwei
             }
         }
 
-        private void CheckConflict(string name, string userPath)
+        private void CheckConflicts(string[] names, string userPath)
         {
-            string paths = userPath + ";" + Environment.GetEnvironmentVariable("PATH") + ";" +
-                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine);
+            var paths = userPath + ";" + Environment.GetEnvironmentVariable("PATH") + ";" +
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) + ";" +
+                Environment.SystemDirectory + ";" + Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            var exts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var ext in (".exe;.com;.bat;.cmd;.ps1;.vbs;.js;.wsf;.msc;.cpl;"+Environment.GetEnvironmentVariable("PATHEXT")).Split(';'))
+                if (Regex.IsMatch(ext,@"^\.[A-Za-z0-9]+$")) exts.Add(ext);
+            var searched=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in names)
+            {
+                string key=@"Software\Microsoft\Windows\CurrentVersion\App Paths\"+name+".exe";
+                using (var local=Registry.CurrentUser.OpenSubKey(key))
+                using (var system=Registry.LocalMachine.OpenSubKey(key))
+                    if (local!=null || system!=null) throw new InvalidOperationException("「"+name+"」已有同名应用，请换个名称。");
+            }
             foreach (string part in paths.Split(';'))
             {
                 string dir = Environment.ExpandEnvironmentVariables(part.Trim().Trim('"'));
-                if (dir.Length == 0 || IsFolder(dir) || dir.StartsWith(@"\\") || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
-                foreach (string ext in new string[]{".exe",".com",".bat",".cmd",".ps1",".vbs",".js"})
-                    if (File.Exists(Path.Combine(dir,name+ext)))
-                        throw new InvalidOperationException("已有同名命令，请换一个名称。");
+                if (dir.Length == 0 || IsFolder(dir) || dir.StartsWith(@"\\") ||
+                    dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !searched.Add(dir) || !Directory.Exists(dir)) continue;
+                foreach (string name in names)
+                    foreach (string ext in exts)
+                        if (File.Exists(Path.Combine(dir,name+ext)))
+                            throw new InvalidOperationException("「"+name+"」已有同名命令，请换个名称。");
             }
         }
 
@@ -110,37 +153,69 @@ namespace Guiwei
             finally { if (File.Exists(stage)) File.Delete(stage); }
         }
 
+        private void CheckFolder()
+        {
+            if (folder.Contains(";")) throw new IOException("命令目录含分号，无法加入 PATH。");
+            foreach (string path in new[]{root,folder,config})
+                if ((File.Exists(path) || Directory.Exists(path)) && (File.GetAttributes(path) & FileAttributes.ReparsePoint)!=0)
+                    throw new IOException("命令路径指向其他位置，已取消修改。");
+        }
+
+        private Dictionary<string,byte[]> Owned(AliasOptions old)
+        {
+            var owned = new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+            if (!old.Enabled) return owned;
+            if (!Same(target,old.Target)) throw new IOException("此命令由另一份归位管理，请先在原程序停用。");
+            foreach (string name in old.Names)
+            {
+                string path=Path.Combine(folder,name+".exe");
+                if (!File.Exists(path)) continue;
+                var info=new FileInfo(path);
+                byte[] bytes;
+                if (info.Length>1048576 || (info.Attributes & FileAttributes.ReparsePoint)!=0 ||
+                    Digest(bytes=File.ReadAllBytes(path))!=old.Hash)
+                    throw new IOException("「"+name+"」的文件已被更改，已保留原文件。");
+                owned.Add(path,bytes);
+            }
+            return owned;
+        }
+
+        // The installer upgrades all previously owned launchers in its rollback transaction.
+        internal void Upgrade(Action<string,byte[]> replace)
+        {
+            if (!File.Exists(config)) return;
+            CheckFolder();
+            var old=Load();
+            if (!old.Enabled || !Same(target,old.Target)) return;
+            var files=Owned(old);
+            byte[] bytes=Payload();
+            string hash=Digest(bytes);
+            if (old.Hash==hash) return;
+            foreach (var file in files.Keys) replace(file,bytes);
+            var lines=File.ReadAllLines(config,Utf8);
+            lines[0]="Guiwei2";
+            lines[4]=hash;
+            replace(config,Utf8.GetBytes(string.Join(Environment.NewLine,lines)+Environment.NewLine));
+        }
+
         internal void Set(string name, bool enabled, bool instant)
         {
-            if (!ValidName(name)) throw new ArgumentException("请以字母或汉字开头，限 24 个字，可用数字、横线和下划线，避开系统命令。");
-            var old = Load();
-            if (old.Enabled && !Same(target,old.Target)) throw new IOException("此命令由另一份归位管理，请先在原程序停用。");
-            string oldFile = Path.Combine(folder,old.Name + ".exe");
-            string newFile = Path.Combine(folder,name + ".exe");
-            bool keep = old.Enabled && enabled && Same(oldFile,newFile) && File.Exists(oldFile);
-            if (folder.Contains(";")) throw new IOException("命令目录含分号，无法加入 PATH。");
-            Directory.CreateDirectory(root);
-            if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("命令目录指向其他位置，已取消修改。");
-            byte[] previous = null;
-            if (old.Enabled && File.Exists(oldFile))
-            {
-                if (new FileInfo(oldFile).Length > 1048576 || Digest(previous=File.ReadAllBytes(oldFile)) != old.Hash)
-                    throw new IOException("原命令文件已改变，已保留文件并取消修改。");
-            }
-            if (enabled && Directory.Exists(folder))
-            {
-                foreach (var path in Directory.GetFileSystemEntries(folder))
-                    if (previous == null || !Same(path,oldFile))
-                        throw new IOException("命令目录有其他文件，已取消修改。");
-            }
-
-            string pathBefore = readPath() ?? "";
-            string pathAfter = pathBefore;
-            bool owned = old.AddedPath;
+            CheckFolder();
+            var old=Load();
+            name=Normalize(name,enabled || name!=old.Name);
+            string[] names=name.Split(',');
+            var previous=Owned(old);
+            string pathBefore=readPath()??"";
+            string pathAfter=pathBefore;
+            bool owned=old.AddedPath;
+            var wanted=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (enabled)
             {
-                if (!keep) CheckConflict(name, pathBefore);
+                CheckConflicts(names,pathBefore);
+                foreach (string item in names) wanted.Add(Path.Combine(folder,item+".exe"));
+                if (Directory.Exists(folder))
+                    foreach (string path in Directory.GetFileSystemEntries(folder))
+                        if (!previous.ContainsKey(path)) throw new IOException("命令目录有其他文件，已取消修改。");
                 if (!Array.Exists(pathBefore.Split(';'), IsFolder))
                 {
                     pathAfter = pathBefore.Length==0 ? folder : pathBefore + ";" + folder;
@@ -149,37 +224,41 @@ namespace Guiwei
             }
             else if (owned)
             {
-                var parts = new System.Collections.Generic.List<string>(pathBefore.Split(';'));
+                var parts = new List<string>(pathBefore.Split(';'));
                 int index = parts.FindLastIndex(p=>Same(p,folder));
                 if (index>=0) parts.RemoveAt(index);
                 pathAfter = string.Join(";",parts.ToArray());
                 owned = false;
             }
 
-            byte[] payload = !enabled ? null : keep ? previous : Payload();
-            bool added=false, removed=false, changed=false;
+            byte[] payload=enabled?Payload():null;
+            string hash=enabled?Digest(payload):"";
+            var added=new List<string>();
+            var removed=new List<string>();
+            bool changed=false;
+            Directory.CreateDirectory(root);
             try
             {
-                if (enabled && !keep)
-                {
-                    Directory.CreateDirectory(folder);
-                    CreateFile(newFile,payload);
-                    added=true;
-                }
-                if (!keep && previous!=null) { File.Delete(oldFile); removed=true; }
+                if (enabled) Directory.CreateDirectory(folder);
+                foreach (var file in previous.Keys)
+                    if (!wanted.Contains(file) || hash!=old.Hash) { File.Delete(file); removed.Add(file); }
+                foreach (var file in wanted)
+                    if (!previous.ContainsKey(file) || hash!=old.Hash) { CreateFile(file,payload); added.Add(file); }
                 if (pathBefore != pathAfter)
                 {
                     if ((readPath() ?? "") != pathBefore) throw new IOException("PATH 正在被其他程序修改，请重试。");
                     writePath(pathAfter);
                     changed=true;
                 }
-                SaveConfig(config, new string[]{"Guiwei1",name,target,instant?"1":"0",enabled?Digest(payload):"",owned?"1":"0"});
+                SaveConfig(config,new string[]{"Guiwei2",name,target,instant?"1":"0",hash,owned?"1":"0"});
             }
             catch
             {
                 if (changed && readPath()==pathAfter) writePath(pathBefore);
-                if (added && File.Exists(newFile) && Digest(File.ReadAllBytes(newFile))==Digest(payload)) File.Delete(newFile);
-                if (removed && !File.Exists(oldFile)) CreateFile(oldFile,previous);
+                foreach (var file in added)
+                    if (File.Exists(file) && Digest(File.ReadAllBytes(file))==hash) File.Delete(file);
+                foreach (var file in removed)
+                    if (!File.Exists(file)) CreateFile(file,previous[file]);
                 throw;
             }
         }
@@ -187,6 +266,7 @@ namespace Guiwei
         internal void Uninstall()
         {
             if (!File.Exists(config)) return;
+            CheckFolder();
             var old=Load();
             if (!Same(old.Target,target)) return;
             if (old.Enabled) Set(old.Name,false,old.Instant);

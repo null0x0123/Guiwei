@@ -430,7 +430,7 @@ namespace Guiwei
         static extern IntPtr SHGetFileInfo(IntPtr pidl,uint attr,out Info result,uint size,uint flags);
         [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr h);
 
-        static BitmapSource Image(string name){
+        internal static BitmapSource Image(string name){
             if(string.IsNullOrEmpty(name))return null;
             IntPtr pidl;uint flags;
             if(SHParseDisplayName(name,IntPtr.Zero,out pidl,0,out flags)<0 || pidl==IntPtr.Zero)return null;
