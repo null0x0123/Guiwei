@@ -419,9 +419,9 @@ namespace Guiwei
         private AliasOptions _alias = new AliasOptions();
         private CommandAlias _aliasStore;
         private CheckBox _commandSwitch, _instantSwitch;
-        private TextBox _commandName;
+        private TextBox _commandName, _undoName, _saveName;
         private TextBlock _commandHint;
-        private WrapPanel _restoreExamples, _undoExamples;
+        private WrapPanel _restoreExamples, _undoExamples, _saveExamples;
         private ComboBox _appearanceCombo;
         private ComboBox _accentCombo;
         private bool _previewShowAll;
@@ -2905,55 +2905,57 @@ namespace Guiwei
         {
             var panel = new StackPanel();
             _commandSwitch = MakeSwitch(_alias.Enabled, delegate { SaveAlias(); });
-            panel.Children.Add(BuildToggleRow("命令行复原", "在 PowerShell 或 CMD 中输入短命令即可复原。启用后会添加到当前用户的 PATH。", _commandSwitch));
+            panel.Children.Add(BuildToggleRow("命令行操作", "启用后会添加到当前用户的 PATH。请重新打开 PowerShell 或 CMD。", _commandSwitch));
             panel.Children.Add(MakeSeparator());
-
-            _commandName = MakeTextBox(_alias.Name, Double.NaN, false, null);
-            _commandName.MaxLength = 512;
-            _commandName.HorizontalAlignment = HorizontalAlignment.Stretch;
-            _commandName.Margin = new Thickness(0,8,0,6);
-            _commandName.LostKeyboardFocus += delegate { SaveAlias(); };
-            _commandName.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.Key == Key.Enter) { SaveAlias(); e.Handled = true; }
-            };
-            var title=MakeText("命令名称",12.5,_c.TextPrimary,FontWeights.SemiBold,0);
-            title.Margin=new Thickness(0,8,0,4);
-            panel.Children.Add(title);
-            var desc=MakeText("多个名称用逗号或空格分隔，例如 gw, 归位, desk。按回车或移开焦点自动保存。",11.5,_c.TextSecondary,FontWeights.Normal,17);
+            var desc=MakeText("每行可填多个命令，用逗号或空格分隔。按回车或移开焦点自动保存，点击下方命令即可复制。",11.5,_c.TextSecondary,FontWeights.Normal,17);
+            desc.Margin=new Thickness(0,10,0,2);
             desc.TextWrapping=TextWrapping.Wrap;
             panel.Children.Add(desc);
-            panel.Children.Add(_commandName);
-            _restoreExamples=CommandExamples(panel,"复原");
-            _undoExamples=CommandExamples(panel,"撤销");
-            panel.Children.Add(MakeSeparator());
 
+            _commandName=CommandRow(panel,"复原布局",out _restoreExamples);
+            _undoName=CommandRow(panel,"撤销复原",out _undoExamples);
+            _saveName=CommandRow(panel,"保存布局",out _saveExamples);
+            var note=MakeText("保存布局会将当前排列设为这组显示器的标准，并添加一条手动历史。",11.5,_c.TextSecondary,FontWeights.Normal,17);
+            note.Margin=new Thickness(84,0,0,10);
+            note.TextWrapping=TextWrapping.Wrap;
+            panel.Children.Add(note);
+            panel.Children.Add(MakeSeparator());
             _instantSwitch = MakeSwitch(_alias.Instant, delegate { SaveAlias(); });
-            panel.Children.Add(BuildToggleRow("命令跳过动画", "关闭时跟随上方复原动画。不会影响双击和按钮操作。", _instantSwitch));
+            panel.Children.Add(BuildToggleRow("命令跳过动画", "仅影响命令行复原和撤销。关闭时跟随复原动画设置。", _instantSwitch));
             _commandHint = MakeText("",11.5,_c.AccentDeep,FontWeights.Normal,18);
-            _commandHint.TextWrapping = TextWrapping.Wrap;
-            _commandHint.Margin = new Thickness(0,6,0,2);
+            _commandHint.TextWrapping=TextWrapping.Wrap;
+            _commandHint.Margin=new Thickness(0,6,0,2);
             panel.Children.Add(_commandHint);
             ShowAlias(null);
             _setPanel.Children.Add(MakeCard(panel,new Thickness(16,10,16,10),14,10));
         }
 
-        private WrapPanel CommandExamples(Panel panel,string label)
+        private TextBox CommandRow(Panel panel,string label,out WrapPanel examples)
         {
-            var row=new DockPanel { Margin=new Thickness(0,2,0,4) };
-            var title=MakeText(label,12.5,_c.TextSecondary,FontWeights.SemiBold,0);
-            title.Width=48;
-            title.Margin=new Thickness(0,7,0,0);
+            var row=new DockPanel { Margin=new Thickness(0,10,0,0) };
+            var title=MakeText(label,12.5,_c.TextPrimary,FontWeights.SemiBold,0);
+            title.Width=84;
+            title.VerticalAlignment=VerticalAlignment.Center;
             DockPanel.SetDock(title,Dock.Left);
             row.Children.Add(title);
-            var list=new WrapPanel();
-            row.Children.Add(list);
+            var input=MakeTextBox("",Double.NaN,false,null);
+            input.MaxLength=512;
+            input.HorizontalAlignment=HorizontalAlignment.Stretch;
+            System.Windows.Automation.AutomationProperties.SetName(input,label+"命令");
+            input.LostKeyboardFocus+=delegate { SaveAlias(); };
+            input.KeyDown+=delegate(object sender,KeyEventArgs e) {
+                if (e.Key==Key.Enter) { SaveAlias(); e.Handled=true; }
+            };
+            row.Children.Add(input);
             panel.Children.Add(row);
-            return list;
+            examples=new WrapPanel { Margin=new Thickness(84,6,0,0) };
+            panel.Children.Add(examples);
+            return input;
         }
 
-        private Button CopyExample(string text, bool undo)
+        private Button CopyExample(string text, bool secondary)
         {
-            var copy=MakeButton(text,undo?ButtonKind.Secondary:ButtonKind.AccentOutline,true,delegate {
+            var copy=MakeButton(text,secondary?ButtonKind.Secondary:ButtonKind.AccentOutline,true,delegate {
                 try { Clipboard.SetText(text); ShowToast("已复制  " + text); }
                 catch { ShowToast("剪贴板正忙，请稍后再试"); }
             });
@@ -2964,47 +2966,66 @@ namespace Guiwei
             return copy;
         }
 
+        private void FillCommands(TextBox input,WrapPanel examples,string value)
+        {
+            string[] names=value.Split(new[]{','},StringSplitOptions.RemoveEmptyEntries);
+            input.Text=string.Join(", ",names);
+            examples.Children.Clear();
+            foreach(string alias in names) examples.Children.Add(CopyExample(alias,examples!=_restoreExamples));
+            if (names.Length==0)
+            {
+                string root=_alias.Name.Split(',')[0];
+                bool undo=examples==_undoExamples;
+                if (examples!=_restoreExamples && root.Length>0)
+                    examples.Children.Add(CopyExample(root+(undo?" -z":" -s"),true));
+                string note=examples==_restoreExamples?"可填 gw、复原等名称":undo?"可添加独立命令，例如 撤销、回退":"可添加独立命令，例如 保存布局、记住";
+                var hint=MakeText(note,11.5,_c.TextSecondary,FontWeights.Normal,18);
+                hint.Margin=new Thickness(0,7,0,6);
+                examples.Children.Add(hint);
+            }
+        }
+
         private void ShowAlias(string error)
         {
-            _commandSwitch.IsChecked = _alias.Enabled;
-            _instantSwitch.IsChecked = _alias.Instant;
-            _commandName.Text = string.Join(", ",_alias.Names);
-            _restoreExamples.Children.Clear();
-            _undoExamples.Children.Clear();
-            foreach(string alias in _alias.Names)
-            {
-                _restoreExamples.Children.Add(CopyExample(alias,false));
-                _undoExamples.Children.Add(CopyExample(alias+" -z",true));
-            }
-            _commandHint.Text = error ?? (_alias.Enabled ?
-                "点击上方命令即可复制。撤销只回到最近一次复原前的位置，追加 -i 可跳过动画。" :
-                "启用后请重新打开终端。布局已正确时直接结束，不打开窗口。");
+            _commandSwitch.IsChecked=_alias.Enabled;
+            _instantSwitch.IsChecked=_alias.Instant;
+            FillCommands(_commandName,_restoreExamples,_alias.Name);
+            FillCommands(_undoName,_undoExamples,_alias.Undo);
+            FillCommands(_saveName,_saveExamples,_alias.Save);
+            _commandHint.Text=error ?? (_alias.Enabled ?
+                "三组命令独立生效。复原命令加 -z 撤销、加 -s 保存。复原和撤销可加 -i 跳过动画。" :
+                "命令已停用，仍可编辑名称。每个命令只能对应一个操作。");
         }
 
         private void SaveAlias()
         {
-            if (_commandName == null) return;
-            string name = _commandName.Text.Trim();
-            bool enabled = _commandSwitch.IsChecked == true;
-            bool instant = _instantSwitch.IsChecked == true;
+            if (_commandName==null || _undoName==null || _saveName==null || _instantSwitch==null) return;
+            bool enabled=_commandSwitch.IsChecked==true;
+            bool instant=_instantSwitch.IsChecked==true;
             try
             {
-                name = CommandAlias.Normalize(name,false);
-                if (name == _alias.Name && enabled == _alias.Enabled && instant == _alias.Instant) return;
-                if (enabled || name != _alias.Name) name = CommandAlias.Normalize(name,true);
-                if (_aliasStore != null)
+                var next=AliasOptions.Parse(_commandName.Text,_undoName.Text,_saveName.Text,false);
+                bool same=next.Name==_alias.Name && next.Undo==_alias.Undo && next.Save==_alias.Save;
+                if (same && enabled==_alias.Enabled && instant==_alias.Instant) return;
+                if (enabled && next.Names.Length==0) throw new ArgumentException("请至少保留一个命令，或关闭命令行功能。");
+                if (_aliasStore!=null)
                 {
-                    _aliasStore.Set(name,enabled,instant);
-                    _alias = _aliasStore.Load();
+                    _aliasStore.Set(next.Name,next.Undo,next.Save,enabled,instant);
+                    _alias=_aliasStore.Load();
                 }
-                else _alias = new AliasOptions { Name=name, Instant=instant, Hash=enabled?"demo":"" };
+                else
+                {
+                    _alias=AliasOptions.Parse(next.Name,next.Undo,next.Save,enabled || !same);
+                    _alias.Hash=enabled?"demo":"";
+                    _alias.Instant=instant;
+                }
                 ShowAlias(null);
-                ShowToast(enabled ? "命令已保存  ·  共 " + _alias.Names.Length + " 个" : "命令设置已保存");
+                ShowToast(enabled?"命令已保存  ·  共 "+_alias.Names.Length+" 个":"命令设置已保存");
             }
             catch (Exception ex)
             {
-                ShowAlias("未保存 · " + ErrorMessage(ex));
-                ShowToast("命令设置未保存");
+                ShowAlias("未保存 · "+ErrorMessage(ex));
+                ShowToast(ErrorMessage(ex));
             }
         }
 

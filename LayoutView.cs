@@ -458,7 +458,7 @@ namespace Guiwei
                 RectangleGeometry clip = new RectangleGeometry(mr, radius, radius);
                 dc.PushClip(clip);
                 Sky.Paint(dc,mr);
-                DrawIcons(dc, p, d, icons, iconBase, minX, minY, originCtrlX, originCtrlY, scale, mr);
+                DrawIcons(dc, p, d, icons, iconBase, minX, minY, originCtrlX, originCtrlY, scale, mr, ppd);
                 dc.Pop();
 
                 Pen border = d.Primary ? p.PrimaryBorder : p.SecondaryBorder;
@@ -582,7 +582,7 @@ namespace Guiwei
         }
 
         private void DrawIcons(DrawingContext dc, Palette p, Display d, List<IconItem> icons,
-            double iconBase, double minX, double minY, double originCtrlX, double originCtrlY, double scale, Rect mr)
+            double iconBase, double minX, double minY, double originCtrlX, double originCtrlY, double scale, Rect mr, double ppd)
         {
             double stepMin = 0.0;
             if (d.StepX > 0 && d.StepY > 0)
@@ -623,6 +623,17 @@ namespace Guiwei
                 block = maxBlock;
             }
 
+            double cellWidth=(d.StepX>0?d.StepX:iconBase*1.6)*scale;
+            double cellHeight=(d.StepY>0?d.StepY:iconBase*2.0)*scale;
+            bool captions=mr.Width>=18 && mr.Height>=130 && cellWidth>=18 && cellHeight>=22;
+            double font=Math.Max(8.5,Math.Min(12.5,cellWidth*.235));
+            int lineCount=cellHeight>=76 && cellWidth>=54?2:1;
+            double lineHeight=Math.Ceiling(font*1.36);
+            double textHeight=lineHeight*lineCount;
+            double gap=cellHeight>=40?2:1;
+            double originalSize=block;
+            if (captions) block=Math.Min(block,cellHeight-textHeight-gap-2);
+            int first=hits.Count;
             double corner = Math.Max(1.0, Math.Min(5.0, block * 0.24));
             double shadowOffset = Math.Max(0.4, block * 0.07);
             int toneCount = p.IconFills.Length;
@@ -650,6 +661,13 @@ namespace Guiwei
 
                 double ix = originCtrlX + ((double)d.X + (double)icon.X - minX) * scale;
                 double iy = originCtrlY + ((double)d.Y + (double)icon.Y - minY) * scale;
+                if (captions)
+                {
+                    double measured=(d.StepX-2*d.OriginX)*scale;
+                    double centerWidth=d.OriginX>0 && measured>cellWidth*.28 && measured<=cellWidth*.92 ? measured : originalSize;
+                    ix=Math.Max(mr.Left,Math.Min(mr.Right-block,ix+(centerWidth-block)/2));
+                    iy=Math.Max(mr.Top,Math.Min(mr.Bottom-block-textHeight-gap-2,iy));
+                }
                 Rect rect = new Rect(ix, iy, block, block);
                 if (rect.Width <= 0.0 || rect.Height <= 0.0)
                 {
@@ -672,6 +690,38 @@ namespace Guiwei
                     Sky.Icon(dc,rect,tone+i*7);
                 }
                 hits.Add(new IconHit(rect, NormalizeLabel(icon.Label)));
+            }
+            if (!captions) return;
+            // Draw a name only in the space below its icon. Reserve occupied rectangles
+            // before drawing to protect free-positioned icons as well as aligned grids.
+            double width=Math.Min(mr.Width-2,cellWidth-2);
+            for (int i=first; i<hits.Count; i++)
+            {
+                var hit=hits[i];
+                var tile=hit.Bounds;
+                double left=Math.Max(mr.Left+1,Math.Min(mr.Right-width-1,tile.X+(tile.Width-width)*.5));
+                var box=new Rect(left,tile.Bottom+gap,width,textHeight);
+                bool clear=true;
+                for(int j=first;j<hits.Count;j++)
+                {
+                    if(j!=i && box.IntersectsWith(hits[j].Bounds)){clear=false;break;}
+                }
+                if(!clear) continue;
+                var text=MakeText(hit.Label,font,UiFont,Brushes.Black,ppd);
+                text.MaxLineCount=lineCount;
+                text.MaxTextWidth=width;
+                text.Trimming=TextTrimming.CharacterEllipsis;
+                text.TextAlignment=TextAlignment.Center;
+                double y=box.Y+Math.Max(0,(lineHeight-text.Height)/2);
+                dc.PushOpacity(.76);
+                dc.DrawText(text,new Point(left-.6,y+.6));
+                dc.DrawText(text,new Point(left+.6,y+.6));
+                dc.DrawText(text,new Point(left,y-.55));
+                dc.Pop();
+                text.SetForegroundBrush(Brushes.White);
+                dc.DrawText(text,new Point(left,y));
+                box.Height=Math.Min(textHeight,Math.Max(lineHeight,text.Height));
+                hit.Bounds=Rect.Union(tile,box);
             }
         }
 
@@ -772,6 +822,8 @@ namespace Guiwei
             double maxTextWidth = Math.Max(48.0, Math.Min(260.0, width - 28.0));
             FormattedText ft = MakeText(hit.Label, 12.0, UiFont, p.TooltipFg, ppd);
             ft.MaxTextWidth = maxTextWidth;
+            ft.MaxTextHeight = Math.Max(16.0,height-18);
+            ft.Trimming = TextTrimming.CharacterEllipsis;
             double padX = 8.0;
             double padY = 4.0;
             double tw = Math.Min(ft.WidthIncludingTrailingWhitespace, maxTextWidth) + padX * 2.0;
@@ -929,10 +981,6 @@ namespace Guiwei
             if (text.Length == 0)
             {
                 return "图标";
-            }
-            if (text.Length > 28)
-            {
-                return text.Substring(0, 28) + "…";
             }
             return text;
         }

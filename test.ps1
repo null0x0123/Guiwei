@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.0
 <#
 .SYNOPSIS
-    “归位” 1.9.0 模拟测试脚本。
+    “归位” 1.10.0 模拟测试脚本。
 .DESCRIPTION
     先按 build.ps1 的同一套编译依赖构建 bin\Guiwei.exe，再在 scratch-tests 中编译并运行
     状态、引擎、流程与离屏界面测试。默认不读取真实桌面图标，只有显式传入 -ReadDesktop

@@ -24,7 +24,7 @@ namespace Guiwei
     }
 
     // Values 1 and 2 are also understood by 1.8. Unknown operations must never fall through to restore.
-    internal enum LayoutCommand : byte { Restore=1, Instant=2, Undo=3, UndoInstant=4 }
+    internal enum LayoutCommand : byte { Restore=1, Instant=2, Undo=3, UndoInstant=4, Save=5 }
 
     internal static class RestoreCommand
     {
@@ -37,6 +37,10 @@ namespace Guiwei
                 && !string.Equals(args[1], "-i", StringComparison.OrdinalIgnoreCase)) return false;
             switch ((args[0] ?? "").ToLowerInvariant())
             {
+                case "save": case "--save": case "-s":
+                    if (instant) return false;
+                    command = LayoutCommand.Save;
+                    return true;
                 case "restore": case "--restore":
                     command = instant ? LayoutCommand.Instant : LayoutCommand.Restore;
                     return true;
@@ -54,6 +58,9 @@ namespace Guiwei
             {
                 switch (command)
                 {
+                    case LayoutCommand.Save:
+                        controller.SaveCurrent();
+                        break;
                     case LayoutCommand.Restore: case LayoutCommand.Instant:
                         await controller.RestoreAsync(command == LayoutCommand.Instant);
                         break;
@@ -145,7 +152,7 @@ namespace Guiwei
                     {
                         if (await pipe.ReadAsync(request,0,1).ConfigureAwait(false) != 1) return;
                     }
-                    if (request[0] < 1 || request[0] > 4) return;
+                    if (request[0] < 1 || request[0] > (byte)LayoutCommand.Save) return;
                     Task<int> pending = await ui.InvokeAsync<Task<int>>(() => run((LayoutCommand)request[0])).Task.ConfigureAwait(false);
                     int code = await pending.ConfigureAwait(false);
                     pipe.WriteByte((byte)code);

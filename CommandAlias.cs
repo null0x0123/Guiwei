@@ -13,9 +13,28 @@ namespace Guiwei
     // This machine-specific preference is separate from saved desktop layouts.
     internal sealed class AliasOptions
     {
-        internal string Name = "gw", Target = "", Hash = "";
+        internal string Name="gw", Undo="", Save="", Target="", Hash="";
         internal bool Instant, AddedPath;
-        internal string[] Names { get { return Name.Split(','); } }
+        internal string[] Names
+        {
+            get { return (Name+","+Undo+","+Save).Split(new[]{','},StringSplitOptions.RemoveEmptyEntries); }
+        }
+        internal string[] Lines()
+        {
+            return new[]{"Guiwei3",Name,Target,Instant?"1":"0",Hash,AddedPath?"1":"0",Undo,Save};
+        }
+        internal static AliasOptions Parse(string restore,string undo,string save,bool validate)
+        {
+            var groups=new AliasOptions{
+                Name=CommandAlias.Normalize(restore,validate),
+                Undo=CommandAlias.Normalize(undo,validate),
+                Save=CommandAlias.Normalize(save,validate)
+            };
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in groups.Names)
+                if (!seen.Add(name)) throw new ArgumentException("「"+name+"」不能同时用于多个操作，请为不同操作设置不同的名称。");
+            return groups;
+        }
         internal bool Enabled { get { return Hash.Length != 0; } }
     }
 
@@ -65,7 +84,6 @@ namespace Guiwei
         internal static string Normalize(string text, bool validate)
         {
             var names = (text ?? "").Split(new[]{',','，','、',';','；',' ','\t'},StringSplitOptions.RemoveEmptyEntries);
-            if (names.Length==0) throw new ArgumentException("请填写至少一个命令名称。");
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)
             {
@@ -80,10 +98,17 @@ namespace Guiwei
         {
             if (!File.Exists(config)) return new AliasOptions();
             var d = File.ReadAllLines(config,Utf8);
-            if (d.Length != 6 || (d[0] != "Guiwei1" && d[0] != "Guiwei2") ||
-                (d[4].Length != 0 && !Regex.IsMatch(d[4], @"\A[0-9A-F]{64}\z")))
+            bool legacy=d.Length==6 && (d[0]=="Guiwei1" || d[0]=="Guiwei2");
+            if ((!legacy && (d.Length!=8 || d[0]!="Guiwei3")) ||
+                (d[4].Length!=0 && !Regex.IsMatch(d[4],@"\A[0-9A-F]{64}\z")))
                 throw new InvalidDataException("命令配置无效，已保留原文件。");
-            return new AliasOptions { Name=Normalize(d[1],false), Target=d[2], Instant=d[3]=="1", Hash=d[4], AddedPath=d[5]=="1" };
+            var options=AliasOptions.Parse(d[1],legacy?"":d[6],legacy?"":d[7],false);
+            options.Target=d[2];
+            options.Instant=d[3]=="1";
+            options.Hash=d[4];
+            options.AddedPath=d[5]=="1";
+            if (options.Enabled && options.Names.Length==0) throw new InvalidDataException("已启用的命令配置为空。");
+            return options;
         }
 
         private static bool Same(string a,string b) { return string.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
@@ -191,19 +216,19 @@ namespace Guiwei
             byte[] bytes=Payload();
             string hash=Digest(bytes);
             if (old.Hash==hash) return;
+            // Never add aliases on upgrade. The installer updates only existing owned entries.
             foreach (var file in files.Keys) replace(file,bytes);
-            var lines=File.ReadAllLines(config,Utf8);
-            lines[0]="Guiwei2";
-            lines[4]=hash;
-            replace(config,Utf8.GetBytes(string.Join(Environment.NewLine,lines)+Environment.NewLine));
+            old.Hash=hash;
+            replace(config,Utf8.GetBytes(string.Join(Environment.NewLine,old.Lines())+Environment.NewLine));
         }
 
-        internal void Set(string name, bool enabled, bool instant)
+        internal void Set(string name, string undo, string save, bool enabled, bool instant)
         {
             CheckFolder();
             var old=Load();
-            name=Normalize(name,enabled || name!=old.Name);
-            string[] names=name.Split(',');
+            var next=AliasOptions.Parse(name,undo,save,enabled || name!=old.Name || undo!=old.Undo || save!=old.Save);
+            string[] names=next.Names;
+            if (enabled && names.Length==0) throw new ArgumentException("请至少保留一个命令，或关闭命令行功能。");
             var previous=Owned(old);
             string pathBefore=readPath()??"";
             string pathAfter=pathBefore;
@@ -250,7 +275,11 @@ namespace Guiwei
                     writePath(pathAfter);
                     changed=true;
                 }
-                SaveConfig(config,new string[]{"Guiwei2",name,target,instant?"1":"0",hash,owned?"1":"0"});
+                next.Target=target;
+                next.Instant=instant;
+                next.Hash=hash;
+                next.AddedPath=owned;
+                SaveConfig(config,next.Lines());
             }
             catch
             {
@@ -269,7 +298,7 @@ namespace Guiwei
             CheckFolder();
             var old=Load();
             if (!Same(old.Target,target)) return;
-            if (old.Enabled) Set(old.Name,false,old.Instant);
+            if (old.Enabled) Set(old.Name,old.Undo,old.Save,false,old.Instant);
             File.Delete(config);
             if (Directory.Exists(folder) && Directory.GetFileSystemEntries(folder).Length==0) Directory.Delete(folder,false);
         }

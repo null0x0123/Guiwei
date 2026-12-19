@@ -17,8 +17,8 @@ namespace Guiwei
     {
         private static readonly string[] DemoCategories = new string[]
         {
-            "演示文档", "示意表格", "示例图片", "演示文件夹",
-            "示意简报", "演示笔记", "示例图表", "示意资料"
+            "计划", "报表", "相册", "项目",
+            "简报", "笔记", "图表", "资料"
         };
 
         private static readonly string[] DemoExtensions = new string[]
@@ -63,8 +63,14 @@ namespace Guiwei
                 }
 
                 var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                var settingsScroll=(ScrollViewer)typeof(MainWindow).GetField("_contentScroll",flags).GetValue(win);
+                settingsScroll.ScrollToEnd();
+                PumpDispatcher();
+                RenderWindowPage(win,pageW,pageH,Path.Combine(outDir,"commands-default.png"));
                 var toggle=(CheckBox)typeof(MainWindow).GetField("_commandSwitch",flags).GetValue(win);
                 ((TextBox)typeof(MainWindow).GetField("_commandName",flags).GetValue(win)).Text="gw, 归位, desk";
+                ((TextBox)typeof(MainWindow).GetField("_undoName",flags).GetValue(win)).Text="gwz, 撤销, 回退";
+                ((TextBox)typeof(MainWindow).GetField("_saveName",flags).GetValue(win)).Text="gws, 保存布局, 记住";
                 toggle.IsChecked=true;
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 ((FrameworkElement)typeof(MainWindow).GetField("_toast",flags).GetValue(win)).Visibility=Visibility.Collapsed;
